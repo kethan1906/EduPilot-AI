@@ -6,11 +6,11 @@ def extract_pdf_pages(file):
 
     Pages without extractable text (e.g. scanned images) are skipped.
     """
-    import fitz  # PyMuPDF
+    import pymupdf
 
     data = file.read()
     try:
-        pdf = fitz.open(stream=data, filetype="pdf")
+        pdf = pymupdf.open(stream=data, filetype="pdf")
     except Exception as exc:
         raise DocumentError("Could not read the PDF. The file may be corrupt.") from exc
 

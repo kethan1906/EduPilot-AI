@@ -84,7 +84,7 @@ class IngestTests(unittest.TestCase):
 
 
 try:
-    import fitz  # noqa: F401
+    import pymupdf  # noqa: F401
     from reportlab.pdfgen import canvas
     HAVE_PDF_LIBS = True
 except ImportError:
