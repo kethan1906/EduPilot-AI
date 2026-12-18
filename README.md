@@ -171,6 +171,10 @@ pytest
 
 The suite has 40 tests covering the API, ingestion pipeline, real PDF extraction, chunking and the RAG service. MongoDB, the embedding model and the LLM are replaced with in-memory fakes, so the tests need neither Atlas nor Ollama.
 
+## Development Status
+
+**Completed.** PDF upload, chunking, embeddings, vector search, answers grounded in the retrieved passages with their sources, and query history are implemented. The automated tests replace MongoDB, the embedding model and the LLM with fakes, so a full end-to-end run needs your own MongoDB Atlas cluster (with the vector index) and a local Ollama installation.
+
 ## Limitations
 
 - Only text-based PDFs are supported; scanned or image-only PDFs would need OCR.
