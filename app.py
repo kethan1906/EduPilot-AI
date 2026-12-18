@@ -1,4 +1,5 @@
 import logging
+import os
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template
@@ -48,5 +49,4 @@ def create_app():
 app = create_app()
 
 if __name__ == "__main__":
-    import os
     app.run(debug=os.environ.get("FLASK_DEBUG") == "1")
