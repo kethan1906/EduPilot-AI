@@ -1,374 +1,249 @@
+import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from exceptions import LLMError, RetrievalError
+from config import ConfigError
+from exceptions import LLMError, LLMTimeoutError, RetrievalError
 from services import rag_service
 from tests.fakes import FakeDB
 
-
 CHUNKS = [
-    {
-        "_id": "c1",
-        "filename": "a.pdf",
-        "page": 2,
-        "text": "Alpha text.",
-        "score": 0.91,
-    },
-    {
-        "_id": "c2",
-        "filename": "b.pdf",
-        "page": 7,
-        "text": "Beta text.",
-        "score": 0.84,
-    },
+    {"_id": "c1", "filename": "a.pdf", "page": 2, "text": "Alpha text.", "score": 0.91},
+    {"_id": "c2", "filename": "b.pdf", "page": 7, "text": "Beta text.", "score": 0.84},
 ]
 
 
 class FakeLLM:
-    """Fake Ollama client used for testing."""
-
     def __init__(self, reply="The answer.", fail=False):
         self.calls = []
-        self.reply = reply
-        self.fail = fail
+        self.reply, self.fail = reply, fail
+        self.chat = SimpleNamespace(complete=self._complete)
 
-    def chat(self, model, messages):
+    def _complete(self, model, messages, **kwargs):
         if self.fail:
-            raise RuntimeError("429 rate limited")
+            raise self.fail if isinstance(self.fail, Exception) else RuntimeError("429 rate limited")
+        self.calls.append({"model": model, "messages": messages, **kwargs})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.reply))])
 
-        self.calls.append(
-            {
-                "model": model,
-                "messages": messages,
-            }
-        )
 
-        return {
-            "message": {
-                "content": self.reply
-            }
-        }
+def completion(content):
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
 class RetrievalTests(unittest.TestCase):
-
     def test_question_is_embedded_and_vector_search_pipeline_built(self):
         db = FakeDB(aggregate_result=CHUNKS)
-
-        with (
-            patch.object(rag_service, "get_db", return_value=db),
-            patch.object(
-                rag_service,
-                "embed_texts",
-                return_value=[[0.5, 0.5]],
-            ) as embed,
-        ):
+        with patch.object(rag_service, "get_db", return_value=db), \
+             patch.object(rag_service, "embed_texts", return_value=[[0.5, 0.5]]) as embed:
             results = rag_service.retrieve_chunks("what is alpha?")
-
         embed.assert_called_once_with(["what is alpha?"])
-
         stage = db.chunks.last_pipeline[0]["$vectorSearch"]
-
-        self.assertEqual(
-            stage["index"],
-            "chunk_vector_index",
-        )
-
-        self.assertEqual(
-            stage["path"],
-            "embedding",
-        )
-
-        self.assertEqual(
-            stage["queryVector"],
-            [0.5, 0.5],
-        )
-
-        self.assertEqual(
-            (stage["numCandidates"], stage["limit"]),
-            (50, 5),
-        )
-
-        self.assertEqual(
-            db.chunks.last_pipeline[1]["$project"]["score"],
-            {"$meta": "vectorSearchScore"},
-        )
-
-        self.assertEqual(
-            results,
-            CHUNKS,
-        )
+        self.assertEqual(stage["index"], "chunk_vector_index")
+        self.assertEqual(stage["path"], "embedding")
+        self.assertEqual(stage["queryVector"], [0.5, 0.5])
+        self.assertEqual((stage["numCandidates"], stage["limit"]), (50, 5))
+        self.assertEqual(db.chunks.last_pipeline[1]["$project"]["score"], {"$meta": "vectorSearchScore"})
+        self.assertEqual(results, CHUNKS)
 
     def test_vector_search_failure_becomes_retrieval_error(self):
         db = FakeDB()
-
-        db.chunks.aggregate = (
-            lambda p: (_ for _ in ()).throw(
-                RuntimeError("index not found")
-            )
-        )
-
-        with (
-            patch.object(rag_service, "get_db", return_value=db),
-            patch.object(
-                rag_service,
-                "embed_texts",
-                return_value=[[0.1]],
-            ),
-        ):
+        db.chunks.aggregate = lambda p: (_ for _ in ()).throw(RuntimeError("index not found"))
+        with patch.object(rag_service, "get_db", return_value=db), \
+             patch.object(rag_service, "embed_texts", return_value=[[0.1]]):
             with self.assertRaises(RetrievalError) as ctx:
                 rag_service.retrieve_chunks("q")
+        self.assertIn("chunk_vector_index", str(ctx.exception))
 
-        self.assertIn(
-            "chunk_vector_index",
-            str(ctx.exception),
-        )
+
+class ExcerptTests(unittest.TestCase):
+    def test_long_chunk_text_is_shortened_on_a_word_boundary(self):
+        text = " ".join(["word"] * 200)
+        excerpt = rag_service._excerpt(text)
+        self.assertLessEqual(len(excerpt), 304)
+        self.assertTrue(excerpt.endswith(" ..."))
+        self.assertNotIn("wor ...", excerpt)
 
 
 class ContextTests(unittest.TestCase):
-
     def test_context_labels_each_chunk_with_source_file_and_page(self):
         ctx = rag_service.build_context(CHUNKS)
-
-        self.assertIn(
-            "[Source 1 | a.pdf | page 2]\nAlpha text.",
-            ctx,
-        )
-
-        self.assertIn(
-            "[Source 2 | b.pdf | page 7]\nBeta text.",
-            ctx,
-        )
-
-        self.assertLess(
-            ctx.index("Source 1"),
-            ctx.index("Source 2"),
-        )
+        self.assertIn("[Source 1 | a.pdf | page 2]\nAlpha text.", ctx)
+        self.assertIn("[Source 2 | b.pdf | page 7]\nBeta text.", ctx)
+        self.assertLess(ctx.index("Source 1"), ctx.index("Source 2"))
 
 
 class GenerationTests(unittest.TestCase):
-
     def test_prompt_is_grounded_and_contains_context_and_question(self):
         llm = FakeLLM()
-
-        with patch.object(
-            rag_service,
-            "get_llm_client",
-            return_value=llm,
-        ):
-            answer = rag_service.generate_answer(
-                "What is alpha?",
-                "CTX-BLOCK",
-            )
-
-        self.assertEqual(
-            answer,
-            "The answer.",
-        )
-
-        call = llm.calls[0]
-
-        self.assertEqual(
-            call["model"],
-            "mistral:latest",
-        )
-
-        system, user = call["messages"]
-
-        self.assertEqual(
-            system["role"],
-            "system",
-        )
-
-        self.assertIn(
-            "Answer only using the supplied research context",
-            system["content"],
-        )
-
-        self.assertIn(
-            "Do not invent facts",
-            system["content"],
-        )
-
-        self.assertIn(
-            "CTX-BLOCK",
-            user["content"],
-        )
-
-        self.assertIn(
-            "What is alpha?",
-            user["content"],
-        )
+        with patch.object(rag_service, "get_llm_client", return_value=llm):
+            answer = rag_service.generate_answer("What is alpha?", "CTX-BLOCK")
+        self.assertEqual(answer, "The answer.")
+        system, user = llm.calls[0]["messages"]
+        self.assertEqual(system["role"], "system")
+        self.assertIn("Answer only using the supplied research context", system["content"])
+        self.assertIn("Do not invent facts", system["content"])
+        self.assertIn("CTX-BLOCK", user["content"])
+        self.assertIn("What is alpha?", user["content"])
 
     def test_llm_api_failure_becomes_llm_error(self):
-        with patch.object(
-            rag_service,
-            "get_llm_client",
-            return_value=FakeLLM(fail=True),
-        ):
-            with self.assertRaises(LLMError):
-                rag_service.generate_answer(
-                    "q",
-                    "c",
-                )
+        with patch.object(rag_service, "get_llm_client", return_value=FakeLLM(fail=True)):
+            with self.assertRaises(LLMError) as ctx:
+                rag_service.generate_answer("q", "c")
+        self.assertNotIn("429", str(ctx.exception))   # upstream details stay in the log
 
-    def test_local_ollama_client_is_used(self):
-        fake_client = object()
+    def test_low_temperature_is_requested(self):
+        llm = FakeLLM()
+        with patch.object(rag_service, "get_llm_client", return_value=llm):
+            rag_service.generate_answer("q", "c")
+        self.assertEqual(llm.calls[0]["temperature"], 0.2)
 
-        with patch(
-            "ollama.Client",
-            return_value=fake_client,
-        ) as client:
+    def test_prompt_asks_for_source_citations(self):
+        self.assertIn("[Source N]", rag_service.SYSTEM_PROMPT)
 
-            rag_service._llm_client = None
+    def test_llm_timeout_becomes_timeout_error_504(self):
+        try:
+            import httpx2 as http_client   # recent mistralai releases (3.13)
+        except ImportError:
+            import httpx as http_client    # older mistralai releases
+        llm = FakeLLM(fail=http_client.ReadTimeout("timed out"))
+        with patch.object(rag_service, "get_llm_client", return_value=llm):
+            with self.assertRaises(LLMTimeoutError) as ctx:
+                rag_service.generate_answer("q", "c")
+        self.assertEqual(ctx.exception.status_code, 504)
 
-            result = rag_service.get_llm_client()
+    def test_client_is_created_once_with_a_timeout(self):
+        created = []
 
-        self.assertIs(
-            result,
-            fake_client,
-        )
+        class FakeMistral:
+            def __init__(self, **kwargs):
+                created.append(kwargs)
 
-        client.assert_called_once_with(
-            host="http://localhost:11434"
-        )
-
+        import sys
+        import types
+        fake_module = types.ModuleType("mistralai.client")
+        fake_module.Mistral = FakeMistral
         rag_service._llm_client = None
+        try:
+            with patch.dict(sys.modules, {"mistralai.client": fake_module}), \
+                 patch.dict(os.environ, {"MISTRAL_API_KEY": "test-key", "MISTRAL_TIMEOUT_SECONDS": "12"}):
+                first = rag_service.get_llm_client()
+                second = rag_service.get_llm_client()
+        finally:
+            rag_service._llm_client = None
+        self.assertIs(first, second)
+        self.assertEqual(created, [{"api_key": "test-key", "timeout_ms": 12000}])
+
+
+class MalformedResponseTests(unittest.TestCase):
+    def test_plain_string_content_is_returned(self):
+        self.assertEqual(rag_service.extract_answer_text(completion("  Answer. ")), "Answer.")
+
+    def test_text_chunks_are_joined_and_reasoning_chunks_ignored(self):
+        content = [
+            {"type": "thinking", "thinking": "hidden reasoning"},
+            {"type": "text", "text": "Part one. "},
+            SimpleNamespace(type="text", text="Part two."),
+        ]
+        self.assertEqual(rag_service.extract_answer_text(completion(content)), "Part one. Part two.")
+
+    def test_empty_missing_or_malformed_content_raises(self):
+        bad_responses = [
+            completion(None),
+            completion("   "),
+            completion([]),
+            completion([{"type": "thinking", "thinking": "only reasoning"}]),
+            SimpleNamespace(choices=[]),
+            SimpleNamespace(),
+            None,
+        ]
+        for response in bad_responses:
+            with self.subTest(response=response):
+                with self.assertRaises(LLMError):
+                    rag_service.extract_answer_text(response)
+
+    def test_empty_llm_reply_is_not_logged_as_an_answer(self):
+        db = FakeDB()
+        with patch.object(rag_service, "get_db", return_value=db), \
+             patch.object(rag_service, "retrieve_chunks", return_value=CHUNKS), \
+             patch.object(rag_service, "get_llm_client", return_value=FakeLLM(reply="")):
+            with self.assertRaises(LLMError):
+                rag_service.answer_question("q")
+        self.assertEqual(db.queries.docs, [])
+
+
+class SimilarityThresholdTests(unittest.TestCase):
+    def _retrieve(self, threshold):
+        db = FakeDB(aggregate_result=CHUNKS)
+        env = {"MIN_SIMILARITY_SCORE": threshold} if threshold is not None else {}
+        with patch.object(rag_service, "get_db", return_value=db), \
+             patch.object(rag_service, "embed_texts", return_value=[[0.5]]), \
+             patch.dict(os.environ, env):
+            return rag_service.retrieve_chunks("q")
+
+    def test_default_keeps_every_chunk(self):
+        os.environ.pop("MIN_SIMILARITY_SCORE", None)
+        self.assertEqual(len(self._retrieve(None)), 2)
+
+    def test_chunks_below_threshold_are_dropped(self):
+        self.assertEqual([c["_id"] for c in self._retrieve("0.85")], ["c1"])
+
+    def test_nothing_above_threshold_means_no_llm_call(self):
+        db = FakeDB(aggregate_result=CHUNKS)
+        with patch.object(rag_service, "get_db", return_value=db), \
+             patch.object(rag_service, "embed_texts", return_value=[[0.5]]), \
+             patch.object(rag_service, "generate_answer") as gen, \
+             patch.dict(os.environ, {"MIN_SIMILARITY_SCORE": "0.99"}):
+            result = rag_service.answer_question("unrelated question")
+        gen.assert_not_called()
+        self.assertEqual(result["answer"], rag_service.NO_ANSWER)
+
+    def test_missing_api_key_raises_config_error(self):
+        rag_service._llm_client = None
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ConfigError) as ctx:
+                rag_service.get_llm_client()
+        self.assertIn("MISTRAL_API_KEY", str(ctx.exception))
 
 
 class AnswerQuestionTests(unittest.TestCase):
-
     def test_full_flow_retrieves_then_generates_logs_and_returns_sources(self):
         db = FakeDB()
-
-        with (
-            patch.object(
-                rag_service,
-                "get_db",
-                return_value=db,
-            ),
-            patch.object(
-                rag_service,
-                "retrieve_chunks",
-                return_value=CHUNKS,
-            ),
-            patch.object(
-                rag_service,
-                "generate_answer",
-                return_value="Grounded.",
-            ) as gen,
-        ):
+        with patch.object(rag_service, "get_db", return_value=db), \
+             patch.object(rag_service, "retrieve_chunks", return_value=CHUNKS), \
+             patch.object(rag_service, "generate_answer", return_value="Grounded.") as gen:
             result = rag_service.answer_question("q?")
-
         question, context = gen.call_args.args
-
-        self.assertEqual(
-            question,
-            "q?",
-        )
-
-        self.assertIn(
-            "Alpha text.",
-            context,
-        )
-
-        self.assertEqual(
-            result["answer"],
-            "Grounded.",
-        )
-
+        self.assertEqual(question, "q?")
+        self.assertIn("Alpha text.", context)
+        self.assertEqual(result["answer"], "Grounded.")
         self.assertEqual(
             result["sources"][0],
-            {
-                "filename": "a.pdf",
-                "page": 2,
-                "score": 0.91,
-            },
+            {"filename": "a.pdf", "page": 2, "score": 0.91, "excerpt": "Alpha text."},
         )
-
         logged = db.queries.docs[0]
-
-        self.assertEqual(
-            logged["question"],
-            "q?",
-        )
-
-        self.assertEqual(
-            logged["retrieved_chunks"][0],
-            {
-                "chunk_id": "c1",
-                "score": 0.91,
-            },
-        )
-
-        self.assertIn(
-            "created_at",
-            logged,
-        )
+        self.assertEqual(logged["question"], "q?")
+        self.assertEqual(logged["retrieved_chunks"][0], {"chunk_id": "c1", "score": 0.91})
+        self.assertIn("created_at", logged)
 
     def test_no_retrieval_skips_llm_and_returns_fixed_answer(self):
         db = FakeDB()
-
-        with (
-            patch.object(
-                rag_service,
-                "get_db",
-                return_value=db,
-            ),
-            patch.object(
-                rag_service,
-                "retrieve_chunks",
-                return_value=[],
-            ),
-            patch.object(
-                rag_service,
-                "generate_answer",
-            ) as gen,
-        ):
+        with patch.object(rag_service, "get_db", return_value=db), \
+             patch.object(rag_service, "retrieve_chunks", return_value=[]), \
+             patch.object(rag_service, "generate_answer") as gen:
             result = rag_service.answer_question("anything")
-
         gen.assert_not_called()
-
-        self.assertEqual(
-            result,
-            {
-                "answer": "I could not find relevant information.",
-                "sources": [],
-            },
-        )
-
-        self.assertEqual(
-            db.queries.docs[0]["retrieved_chunks"],
-            [],
-        )
+        self.assertEqual(result, {"answer": "I could not find relevant information.", "sources": []})
+        self.assertEqual(db.queries.docs[0]["retrieved_chunks"], [])
 
     def test_llm_failure_is_not_logged_as_a_successful_query(self):
         db = FakeDB()
-
-        with (
-            patch.object(
-                rag_service,
-                "get_db",
-                return_value=db,
-            ),
-            patch.object(
-                rag_service,
-                "retrieve_chunks",
-                return_value=CHUNKS,
-            ),
-            patch.object(
-                rag_service,
-                "generate_answer",
-                side_effect=LLMError("down"),
-            ),
-        ):
+        with patch.object(rag_service, "get_db", return_value=db), \
+             patch.object(rag_service, "retrieve_chunks", return_value=CHUNKS), \
+             patch.object(rag_service, "generate_answer", side_effect=LLMError("down")):
             with self.assertRaises(LLMError):
                 rag_service.answer_question("q")
-
-        self.assertEqual(
-            db.queries.docs,
-            [],
-        )
+        self.assertEqual(db.queries.docs, [])
 
 
 if __name__ == "__main__":

@@ -1,11 +1,16 @@
+import hashlib
+import io
+import logging
 import os
 from datetime import datetime, timezone
 
 from db.mongo import get_db
-from exceptions import DocumentError, EduPilotError, IngestionError
+from exceptions import DocumentError, DuplicateDocumentError, EduPilotError, IngestionError
 from services.embedding_service import embed_texts
 from utils.pdf_utils import extract_pdf_pages
 from utils.text_utils import chunk_text, clean_text
+
+logger = logging.getLogger("edupilot")
 
 
 def build_chunks(document_id, filename, pages):
@@ -26,16 +31,30 @@ def build_chunks(document_id, filename, pages):
 
 def ingest_document(file):
     """PDF -> pages -> clean -> chunks -> embeddings -> MongoDB."""
-    db = get_db()
     filename = os.path.basename(file.filename)
+    data = file.read()
+    if not data:
+        raise DocumentError("The uploaded file is empty.")
+    sha256 = hashlib.sha256(data).hexdigest()
+
+    db = get_db()
+    # The same PDF indexed twice would put duplicate passages into the top-k
+    # results and waste embedding work, so it is rejected.
+    existing = db.documents.find_one({"sha256": sha256, "status": "ready"})
+    if existing:
+        raise DuplicateDocumentError(
+            f"This PDF is already in the library as '{existing.get('filename')}'."
+        )
+
     document_id = db.documents.insert_one({
         "filename": filename,
+        "sha256": sha256,
         "uploaded_at": datetime.now(timezone.utc),
         "status": "processing",
     }).inserted_id
 
     try:
-        pages = extract_pdf_pages(file)
+        pages = extract_pdf_pages(io.BytesIO(data))
         chunks = build_chunks(document_id, filename, pages)
         if not chunks:
             raise DocumentError(
@@ -53,13 +72,17 @@ def ingest_document(file):
         )
     except Exception as exc:
         db.chunks.delete_many({"document_id": document_id})  # no half-ingested documents
+        # The full reason is kept in the database and the log, not sent to the client.
         db.documents.update_one(
             {"_id": document_id},
             {"$set": {"status": "failed", "error": str(exc)[:500]}},
         )
         if isinstance(exc, EduPilotError):
             raise
-        raise IngestionError(f"Document ingestion failed: {exc}") from exc
+        logger.exception("Ingestion of %s failed", filename)
+        raise IngestionError(
+            "Document ingestion failed because of a server error. Please try again."
+        ) from exc
 
     return {
         "document_id": str(document_id),

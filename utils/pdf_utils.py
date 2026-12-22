@@ -6,9 +6,14 @@ def extract_pdf_pages(file):
 
     Pages without extractable text (e.g. scanned images) are skipped.
     """
-    import pymupdf
+    try:
+        import pymupdf  # PyMuPDF >= 1.24.3 (the old "fitz" name is deprecated)
+    except ImportError:  # pragma: no cover - older PyMuPDF
+        import fitz as pymupdf
 
     data = file.read()
+    if not data:
+        raise DocumentError("The uploaded file is empty.")
     try:
         pdf = pymupdf.open(stream=data, filetype="pdf")
     except Exception as exc:

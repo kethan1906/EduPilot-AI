@@ -4,47 +4,70 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EduPilot AI</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='6' fill='%23ffcb3d' stroke='%2316213e' stroke-width='3'/%3E%3Cpath d='M10 9h12M10 16h12M10 23h7' stroke='%2316213e' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Bowlby+One&display=swap">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
-  <header class="topbar">
-    <h1>EduPilot AI</h1>
-    <p>Ask questions of your research PDFs. Answers cite filename and page.</p>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <h1 class="wordmark">EduPilot AI</h1>
+      <p class="tagline">Ask questions of your research PDFs. Every answer shows the file and page it came from.</p>
+    </div>
   </header>
 
   <div class="layout">
-    <aside class="library" aria-label="Documents">
-      <h2>Library</h2>
-      <form id="uploadForm">
-        <label class="filepick" for="fileInput">
-          <span id="fileLabel">Choose a PDF</span>
+    <aside class="panel library" aria-labelledby="libraryTitle">
+      <h2 id="libraryTitle" class="panel-title">Library</h2>
+      <form id="uploadForm" class="upload">
+        <label class="dropzone" for="fileInput" id="dropzone">
+          <svg class="dropzone-icon" viewBox="0 0 48 48" aria-hidden="true">
+            <path d="M12 4h17l9 9v31H12z" fill="#fffdf6" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+            <path d="M29 4v9h9" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+            <path d="M25 37V22m-6 6 6-6 6 6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span id="fileLabel" class="dropzone-text">Choose a PDF or drop it here</span>
+          <span class="dropzone-hint">Text PDFs only, up to the server's upload limit</span>
           <input id="fileInput" type="file" accept="application/pdf,.pdf">
         </label>
-        <button type="submit" id="uploadButton">Upload and index</button>
+        <button type="submit" id="uploadButton" class="btn btn-primary btn-block">Upload and index</button>
       </form>
-      <p id="uploadStatus" class="status" role="status"></p>
-      <ul id="documentList" class="doclist"></ul>
+      <p id="uploadStatus" class="status" role="status" aria-live="polite"></p>
+      <h3 class="list-title">Indexed documents</h3>
+      <ul id="documentList" class="doclist" aria-busy="true">
+        <li class="empty">Loading documents...</li>
+      </ul>
     </aside>
 
-    <main>
-      <form id="askForm" class="ask">
-        <label for="questionInput">Question</label>
+    <main class="workspace">
+      <form id="askForm" class="panel ask">
+        <label for="questionInput" class="panel-title">Ask your library</label>
         <textarea id="questionInput" rows="3" maxlength="2000"
-                  placeholder="e.g. What dataset did the authors evaluate on?"></textarea>
-        <button type="submit" id="askButton">Ask</button>
+                  placeholder="What dataset did the authors evaluate on?"></textarea>
+        <div class="ask-row">
+          <span class="hint" id="charCount">0 / 2000</span>
+          <button type="submit" id="askButton" class="btn btn-primary">Ask</button>
+        </div>
       </form>
 
-      <section id="answerPanel" class="answer" hidden aria-live="polite">
-        <h2>Answer</h2>
-        <div id="answer"></div>
-        <h3>Sources</h3>
+      <p id="askError" class="alert alert-error" role="alert" hidden></p>
+
+      <section id="answerPanel" class="answer" hidden aria-live="polite" aria-labelledby="answerTitle">
+        <h2 id="answerTitle" class="visually-hidden">Answer</h2>
+        <div class="bubble bubble-answer">
+          <div id="answer" class="answer-text"></div>
+        </div>
+        <h3 class="list-title">Sources used</h3>
         <ol id="sources" class="sources"></ol>
       </section>
-      <p id="askError" class="error" role="alert" hidden></p>
 
-      <section class="history">
-        <h2>Query history</h2>
-        <ul id="historyList"></ul>
+      <section class="panel history" aria-labelledby="historyTitle">
+        <h2 id="historyTitle" class="panel-title">Recent questions</h2>
+        <ul id="historyList" class="thread" aria-busy="true">
+          <li class="empty">Loading history...</li>
+        </ul>
       </section>
     </main>
   </div>

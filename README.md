@@ -1,187 +1,223 @@
 # EduPilot AI
 
-A retrieval-augmented generation (RAG) research assistant. Upload research PDFs, ask questions in natural language, and get answers grounded in the uploaded documents together with the source file and page for each retrieved passage.
+An academic research assistant. Upload a research PDF, ask a question, and get an answer
+that is generated **only** from the retrieved passages of your documents, with the
+filename and page of every source.
 
-## Problem
+**Stack:** Python, Flask (REST APIs), RAG, Mistral LLM, NLP (cleaning + chunking),
+Sentence Transformers (`BAAI/bge-small-en-v1.5`), MongoDB + MongoDB Atlas Vector Search, PyMuPDF.
 
-A general-purpose LLM answers from its training data, so there is no guarantee an answer comes from the documents a student or researcher actually cares about. EduPilot adds a retrieval step: it finds the most relevant passages in the uploaded PDFs with vector search and asks the model to answer only from those passages, showing where each one came from.
+## Problem statement
 
-## Features
+Finding one fact in a stack of research papers means searching each PDF by hand, and a general
+chatbot may answer from memory with no way to check it. EduPilot AI answers from your own PDFs and
+shows the file, page and passage behind each answer.
 
-- Upload PDFs; text is extracted page by page with PyMuPDF
-- Text cleaning and word-based chunking (450 words, 75-word overlap), keeping the page number of every chunk
-- Embeddings with Sentence Transformers (`BAAI/bge-small-en-v1.5`, 384 dimensions, normalised)
-- Semantic retrieval with MongoDB Atlas Vector Search (top 5 of 50 candidates)
-- Answers from a local Mistral model through Ollama, instructed to use only the retrieved context
-- Source attribution (filename, page, similarity score) for every answer
-- The LLM is not called when retrieval returns nothing; a fixed "could not find relevant information" answer is returned instead
-- Query history stored in MongoDB
-- Flask REST API and a small HTML/CSS/JavaScript interface
-- Clear JSON errors for missing configuration, unreadable PDFs, database, retrieval and LLM failures
+## Key features
+
+- Upload text PDFs (drag and drop) and index them automatically.
+- Ask questions and get answers restricted to the retrieved passages, cited as `[Source N]`.
+- See the file, page, similarity score and an excerpt for every source.
+- Browse indexed documents and recent questions with their answers.
+- Duplicate, empty, corrupt, password-protected and image-only PDFs are rejected with a clear message.
+- Clear JSON errors for missing configuration, unavailable services and LLM timeouts.
 
 ## Screenshots
 
-| Document upload | Grounded answer |
+| Dashboard | Choosing a PDF and typing a question |
 | --- | --- |
-| ![Document upload](screenshots/document-upload.png) | ![Grounded answer](screenshots/grounded-answer.png) |
+| ![EduPilot AI dashboard](screenshots/dashboard.png) | ![PDF selected and question typed](screenshots/document-upload.png) |
 
-RAG pipeline:
+Answer with its sources, captured on an **earlier version** of the project (older page design, with the
+Mistral model running locally). The question is deliberately not covered by the PDF, so the app says so
+instead of guessing:
 
-![RAG pipeline](screenshots/RAG.png)
+![Answer with sources, earlier version](screenshots/grounded-answer.png)
 
-## Tech Stack
+## How it works
 
-| Area | Technology |
-| --- | --- |
-| Language | Python 3.10+ |
-| Backend | Flask (REST API) |
-| LLM | Mistral, run locally with Ollama |
-| Embeddings | Sentence Transformers, `BAAI/bge-small-en-v1.5` |
-| Database / vector search | MongoDB Atlas, Atlas Vector Search |
-| PDF processing | PyMuPDF |
-| Frontend | HTML, CSS, JavaScript |
-| Testing | pytest / unittest |
+```
+Upload:  PDF -> extract text per page -> clean -> chunk (450 words, 75 overlap)
+             -> embed each chunk -> store chunks + vectors in MongoDB
 
-## How It Works
-
-```text
-Upload:  PDF -> PyMuPDF text per page -> clean -> 450-word chunks (75 overlap)
-             -> bge-small embeddings (384-d) -> MongoDB "chunks" collection
-
-Query:   question -> same embedding model -> Atlas $vectorSearch (top 5)
-             -> context labelled [Source n | file | page] -> Mistral via Ollama
-             -> answer + sources -> saved to "queries" collection
+Ask:     question -> embed (same model) -> Atlas $vectorSearch (top 5 chunks)
+             -> build labelled context -> Mistral (answer only from context)
+             -> answer + sources -> saved in query history
 ```
 
-Ingestion is all-or-nothing: if any step fails, the chunks already written for that document are deleted and the document is marked `failed` with the reason.
-
-## Project Structure
-
-```text
-EduPilot-AI/
-├── app.py                      # Flask app factory and error handlers
-├── config.py                   # RAG parameters and environment settings
-├── exceptions.py               # application errors mapped to HTTP status codes
-├── db/mongo.py                 # lazy MongoDB connection
-├── routes/api.py               # REST endpoints
-├── services/
-│   ├── document_service.py     # PDF ingestion pipeline
-│   ├── embedding_service.py    # Sentence Transformer model
-│   └── rag_service.py          # retrieval, context building, LLM call, history
-├── utils/
-│   ├── pdf_utils.py            # page-level text extraction
-│   └── text_utils.py           # cleaning and chunking
-├── scripts/create_vector_index.py   # creates the Atlas vector index
-├── templates/index.html
-├── static/                     # css/style.css, js/app.js
-├── screenshots/
-├── tests/
-├── requirements.txt
-├── requirements-dev.txt
-└── .env.example
-```
+| Step | Module | What / why / data flow |
+|---|---|---|
+| Validate | `routes/api.py` | Rejects missing files, non-PDFs and empty questions with `400` *before* any work happens. Routes stay thin and delegate to services. |
+| Extract | `utils/pdf_utils.py` | PyMuPDF reads the upload from memory, page by page. Page numbers are kept so answers can cite a page. Pages with no text are skipped. |
+| Clean | `utils/text_utils.clean_text` | Collapses whitespace so PDF line breaks don't distort chunk boundaries. |
+| Chunk | `utils/text_utils.chunk_text` | Word windows of 450 with 75 overlap, so an answer straddling a boundary appears whole in at least one chunk. |
+| Embed | `services/embedding_service.py` | Same model for chunks and questions (required for comparable vectors), L2-normalised, converted to plain lists for BSON. The model loads once, on first use, behind a lock so concurrent first requests never load it twice. A load failure returns `503` with a clear message. |
+| Store | `services/document_service.py` | `documents` (metadata, SHA-256 of the file, status), `chunks` (text, page, embedding). Status goes `processing` -> `ready` / `failed`. Empty uploads are rejected, and a byte-identical PDF that is already `ready` is rejected with `409` so duplicate passages never crowd the top-5. |
+| Retrieve | `services/rag_service.retrieve_chunks` | Embeds the question and runs `$vectorSearch` (`numCandidates` 50, `limit` 5), returning each chunk's similarity score. Chunks below `MIN_SIMILARITY_SCORE` (off by default) are dropped. |
+| Generate | `services/rag_service.generate_answer` | System prompt: answer only from the context, say so if the information is missing, never invent facts, cite passages as `[Source N]`. Temperature 0.2, request timeout `MISTRAL_TIMEOUT_SECONDS`. Empty or malformed model replies raise an error instead of being shown as an answer. |
+| Log | `services/rag_service.answer_question` | Saves question, answer, and `{chunk_id, score}` for each retrieved chunk in `queries`. If retrieval is empty (or every chunk is below the threshold) the LLM is **not** called. Failed LLM calls are not logged as answers. |
 
 ## Setup
 
-### 1. Install
+Requires Python 3.10+, a MongoDB Atlas cluster (free M0 works) and a Mistral API key.
 
 ```bash
 git clone https://github.com/kethan1906/EduPilot-AI.git
 cd EduPilot-AI
 python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+cp .env.example .env             # Windows: copy .env.example .env   (then edit .env)
 ```
 
-The embedding model is downloaded automatically the first time a document or question is embedded.
+### Environment variables (`.env`)
 
-### 2. Ollama
+| Variable | Required | Meaning |
+|---|---|---|
+| `MONGODB_URI` | yes | Atlas connection string |
+| `MONGODB_DB` | no (`edupilot`) | Database name |
+| `MISTRAL_API_KEY` | yes | Mistral API key |
+| `MISTRAL_MODEL` | no (`mistral-large-latest`) | Chat model |
+| `MAX_UPLOAD_MB` | no (`25`) | Upload size limit |
+| `MISTRAL_TIMEOUT_SECONDS` | no (`60`) | Seconds before a Mistral request is abandoned (`504`) |
+| `MIN_SIMILARITY_SCORE` | no (`0`, off) | Ignore chunks whose Atlas score (0..1) is below this. No default threshold is set because none has been calibrated on real documents; tune it on your own data. |
 
-Install [Ollama](https://ollama.com), then pull the model:
+Missing variables produce a clear `503` JSON error naming the variable; they never crash at import. Invalid numbers (for example `MAX_UPLOAD_MB=lots`) produce a `ConfigError` naming the variable.
+
+### MongoDB Atlas configuration
+
+1. Create a free cluster, add a database user, and under **Network Access** allow your IP.
+2. Put the connection string in `MONGODB_URI`.
+3. Create the Vector Search index **on the `chunks` collection**, either automatically:
+   ```bash
+   python scripts/create_vector_index.py
+   ```
+   or in the Atlas UI (**Atlas Search -> Create Search Index -> Atlas Vector Search -> JSON editor**,
+   database `edupilot`, collection `chunks`, index name `chunk_vector_index`):
+   ```json
+   {
+     "fields": [
+       { "type": "vector", "path": "embedding", "numDimensions": 384, "similarity": "cosine" }
+     ]
+   }
+   ```
+   384 is the output size of `bge-small-en-v1.5`; if you change the model, change this number.
+   Wait until the index shows **Active** before asking questions. A missing/building index is the most common
+   reason for "could not find relevant information" or a `503` retrieval error.
+
+The first upload downloads the embedding model (~130 MB) from Hugging Face, so it needs internet and is slow once.
+
+## Run
 
 ```bash
-ollama pull mistral
+python app.py          # http://127.0.0.1:5000   (FLASK_DEBUG=1 for debug mode)
 ```
-
-Ollama must be running at `http://localhost:11434` (the default).
-
-### 3. MongoDB Atlas
-
-Create an Atlas cluster (the free M0 tier is enough), then copy `.env.example` to `.env` and fill in the connection string:
-
-| Variable | Required | Default | Purpose |
-| --- | --- | --- | --- |
-| `MONGODB_URI` | yes | – | Atlas connection string |
-| `MONGODB_DB` | no | `edupilot` | Database name |
-| `OLLAMA_HOST` | no | `http://localhost:11434` | Ollama server |
-| `OLLAMA_MODEL` | no | `mistral:latest` | Model name |
-| `MAX_UPLOAD_MB` | no | `25` | Upload size limit |
-| `FLASK_DEBUG` | no | `0` | Set to `1` only for local debugging |
-
-Create the vector search index (name `chunk_vector_index`, path `embedding`, 384 dimensions, cosine similarity):
-
-```bash
-python scripts/create_vector_index.py
-```
-
-Wait until Atlas shows the index as Active.
-
-### 4. Run
-
-```bash
-python app.py
-```
-
-Open http://127.0.0.1:5000.
 
 ## API
 
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `POST` | `/api/documents` | Upload a PDF (multipart field `file`) and ingest it |
-| `GET` | `/api/documents` | Uploaded documents with status and chunk count |
-| `POST` | `/api/query` | Ask a question, body `{"question": "..."}` (max 2,000 characters) |
-| `GET` | `/api/queries?limit=20` | Recent questions and answers (limit 1–100) |
-
-`POST /api/documents` returns `201`:
-
-```json
-{ "document_id": "665f...", "filename": "paper.pdf", "chunk_count": 42 }
+**`POST /api/documents`** (multipart form, field `file`)
+```bash
+curl -F "file=@paper.pdf" http://127.0.0.1:5000/api/documents
+# 201 {"document_id":"<id>","filename":"paper.pdf","chunk_count":<n>}
+# 400 {"error":"No file uploaded"} | {"error":"Only PDF files are supported"}
+# 409 {"error":"This PDF is already in the library as 'paper.pdf'."}
+# 413 file larger than MAX_UPLOAD_MB
+# 422 {"error":"..."}  empty / corrupt / password-protected / no extractable text
+# 503 embedding model could not be loaded / MongoDB unreachable / missing config
 ```
 
-`POST /api/query` returns:
-
-```json
-{
-  "answer": "...",
-  "sources": [
-    { "filename": "paper.pdf", "page": 3, "score": 0.87 }
-  ]
-}
+**`POST /api/query`** (JSON)
+```bash
+curl -X POST http://127.0.0.1:5000/api/query -H "Content-Type: application/json" \
+     -d '{"question": "What method do the authors propose?"}'
+# 200 {"answer":"...","sources":[{"filename":"paper.pdf","page":3,"score":0.87,"excerpt":"first ~300 characters of the passage"}, ...]}
+# 400 {"error":"Question is required"}
+# 502 LLM request failed or returned an empty/malformed reply
+# 503 missing config / MongoDB unreachable / vector index unavailable / embedding model unavailable
+# 504 LLM did not answer within MISTRAL_TIMEOUT_SECONDS
 ```
 
-Errors are returned as `{"error": "..."}`: `400` for invalid input, `413` for files over the size limit, `422` for PDFs that cannot be read (corrupt, password-protected or image-only), `502` if the LLM request fails, and `503` for missing configuration, an unreachable database or a missing vector index.
+Two read endpoints are additions to the original specification, used by the dashboard to show stored metadata and history:
+`GET /api/documents` and `GET /api/queries?limit=20` (limit is clamped to 1..100).
+
+Error responses never include stack traces or raw upstream messages; details go to the server log.
+
+## Using the dashboard
+
+Open `http://127.0.0.1:5000`.
+
+1. **Library (left):** choose or drag a PDF onto the upload area and select **Upload and index**. Each document shows its status (`ready`, `failed`, `processing`), chunk count and upload time.
+2. **Ask your library:** type a question and select **Ask** (or press Ctrl/Cmd + Enter).
+3. **Answer:** shown in a speech bubble. Below it, each source is a numbered caption box with the file, page, similarity score and a short excerpt of the passage, so you can check the answer against the text. Numbers match the `[Source N]` citations in the answer.
+4. **Recent questions:** your last 20 questions and answers.
+
+The page uses the Bowlby One and Atkinson Hyperlegible web fonts when it has internet access, and falls back to system fonts offline.
 
 ## Tests
 
 ```bash
 pip install -r requirements-dev.txt
-pytest
+python -m pytest                 # 65 tests, no external services needed
+python -m unittest -v            # same tests with the standard library runner
+```
+Unit tests replace only the *boundaries* (MongoDB, embedding model, Mistral) with in-memory fakes; chunking,
+cleaning, validation, ingestion flow, pipeline construction, prompt building and error handling run for real.
+The real-PDF extraction tests (including a password-protected PDF and a real PDF flowing through cleaning and
+chunking) are skipped unless PyMuPDF and reportlab are installed. The tests cover malformed and empty LLM replies,
+timeouts, the similarity threshold, duplicate and empty uploads, one-time model loading under concurrent requests,
+and configuration validation.
+
+**Not covered by automated tests:** a live MongoDB Atlas `$vectorSearch`, downloading and running the real
+`bge-small-en-v1.5` model, and real Mistral calls. These need your Atlas cluster, internet access and an API key;
+verify them once with the steps in *Setup* and *Run*.
+
+## Project structure
+
+```
+app.py                      Flask app factory, error handlers, dashboard route
+config.py                   RAG parameters, env helpers
+exceptions.py               Errors with HTTP status codes
+routes/api.py               REST endpoints (validation only)
+services/document_service.py  Ingestion pipeline, document listing
+services/embedding_service.py Sentence Transformer wrapper
+services/rag_service.py     Retrieval, context, Mistral call, query history
+db/mongo.py                 Lazy MongoDB connection
+utils/pdf_utils.py          PDF text extraction
+utils/text_utils.py         Cleaning and chunking
+scripts/create_vector_index.py  Creates the Atlas vector index
+templates/ static/          Dashboard (HTML / CSS / fetch-based JS)
+screenshots/                Images used in this README
+tests/                      Unit tests
 ```
 
-The suite has 40 tests covering the API, ingestion pipeline, real PDF extraction, chunking and the RAG service. MongoDB, the embedding model and the LLM are replaced with in-memory fakes, so the tests need neither Atlas nor Ollama.
+## Implementation notes
 
-## Development Status
-
-**Completed.** PDF upload, chunking, embeddings, vector search, answers grounded in the retrieved passages with their sources, and query history are implemented. The automated tests replace MongoDB, the embedding model and the LLM with fakes, so a full end-to-end run needs your own MongoDB Atlas cluster (with the vector index) and a local Ollama installation.
+- Mongo client, embedding model and Mistral client are created on first use instead of at import, so missing config gives a clear error rather than a startup crash.
+- A PDF with no extractable text is marked `failed` (422) rather than `ready` with zero chunks; partial chunks are removed if ingestion fails.
+- Empty retrieval is also written to query history.
+- `chunk_text` rejects `overlap >= chunk_size` (it would loop forever).
+- Mistral SDK import supports both the v1 (`from mistralai import Mistral`) and v2/v3 (`from mistralai.client import Mistral`) layouts; tested with `mistralai` 3.13.
 
 ## Limitations
 
-- Only text-based PDFs are supported; scanned or image-only PDFs would need OCR.
-- Requires a MongoDB Atlas cluster, because `$vectorSearch` is an Atlas feature.
-- Local inference speed depends on the machine running Ollama.
-- The model is instructed to answer only from the retrieved context, but answer quality still depends on the documents, chunking, retrieval and the model itself.
-- There is no authentication; run it locally or behind your own access control.
+- Text PDFs only: scanned/image PDFs have no OCR and are rejected.
+- Retrieval searches **all** uploaded documents together; there are no per-document filters, users or authentication.
+- Chunking is by words within each page, so a passage spanning a page break is split.
+- The similarity threshold is off by default, so the top 5 chunks are sent to the LLM; the prompt is the main guard against irrelevant context until you set `MIN_SIMILARITY_SCORE`.
+- Duplicate detection is byte-for-byte: the same paper saved as a different PDF file is indexed again.
+- No document deletion endpoint; remove documents in MongoDB directly.
+- Ingestion runs synchronously inside the upload request; large PDFs take a while.
+- No retrieval-quality or answer-quality evaluation has been performed, so no accuracy claims are made.
+
+## Future improvements
+
+These are **not implemented**.
+
+- OCR for scanned PDFs.
+- Per-document filters and a delete endpoint.
+- Background ingestion for large PDFs.
+- A labelled question set to measure retrieval quality and calibrate `MIN_SIMILARITY_SCORE`.
+- User accounts and authentication.
 
 ## Author
 

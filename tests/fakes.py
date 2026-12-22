@@ -33,6 +33,12 @@ class FakeCollection:
                 doc.update(update["$set"])
                 return
 
+    def find_one(self, query):
+        for doc in self.docs:
+            if all(doc.get(k) == v for k, v in query.items()):
+                return doc
+        return None
+
     def delete_many(self, query):
         self.docs = [d for d in self.docs
                      if not all(d.get(k) == v for k, v in query.items())]

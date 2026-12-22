@@ -1,28 +1,36 @@
 """MongoDB connection. The client is created lazily and cached."""
+import threading
+
 from config import get_db_name, require_env
 from exceptions import DatabaseUnavailable
 
 _client = None
+_client_lock = threading.Lock()
 
 
 def get_db():
     """Return the application database, connecting on first use.
 
     Raises ConfigError if MONGODB_URI is missing and DatabaseUnavailable if
-    the server cannot be reached.
+    the server cannot be reached. A failed attempt is not cached, so the next
+    request tries again.
     """
     global _client
     if _client is None:
-        uri = require_env("MONGODB_URI")
-        from pymongo import MongoClient
+        with _client_lock:
+            if _client is None:
+                uri = require_env("MONGODB_URI")
+                from pymongo import MongoClient
 
-        client = MongoClient(uri, serverSelectionTimeoutMS=5000)
-        try:
-            client.admin.command("ping")
-        except Exception as exc:
-            client.close()
-            raise DatabaseUnavailable(
-                "Could not connect to MongoDB. Check MONGODB_URI and Atlas network access."
-            ) from exc
-        _client = client
+                # tz_aware=True returns UTC datetimes with tzinfo, so isoformat()
+                # in the API includes the offset.
+                client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
+                try:
+                    client.admin.command("ping")
+                except Exception as exc:
+                    client.close()
+                    raise DatabaseUnavailable(
+                        "Could not connect to MongoDB. Check MONGODB_URI and Atlas network access."
+                    ) from exc
+                _client = client
     return _client[get_db_name()]

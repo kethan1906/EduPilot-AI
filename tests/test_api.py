@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from app import create_app
 from config import ConfigError
-from exceptions import DocumentError, LLMError
+from exceptions import DocumentError, DuplicateDocumentError, LLMError, LLMTimeoutError
 
 
 class ApiTests(unittest.TestCase):
@@ -49,6 +49,22 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 422)
         self.assertEqual(r.get_json(), {"error": "corrupt"})
 
+    @patch("routes.api.ingest_document", side_effect=DuplicateDocumentError("already indexed"))
+    def test_duplicate_pdf_is_409_json(self, _):
+        r = self.client.post("/api/documents", data={"file": (io.BytesIO(b"%PDF"), "x.pdf")},
+                             content_type="multipart/form-data")
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.get_json(), {"error": "already indexed"})
+
+    def test_upload_larger_than_limit_is_413_json(self):
+        app = create_app()
+        app.config["MAX_CONTENT_LENGTH"] = 1024
+        r = app.test_client().post(
+            "/api/documents", data={"file": (io.BytesIO(b"x" * 4096), "big.pdf")},
+            content_type="multipart/form-data")
+        self.assertEqual(r.status_code, 413)
+        self.assertIn("error", r.get_json())
+
     # --- POST /api/query validation ---
     def test_query_empty_or_missing_question_is_400(self):
         for payload in ({}, {"question": ""}, {"question": "   "}, {"question": 42}, [1, 2]):
@@ -82,6 +98,11 @@ class ApiTests(unittest.TestCase):
     def test_llm_failure_is_502(self, _):
         r = self.client.post("/api/query", json={"question": "q"})
         self.assertEqual(r.status_code, 502)
+
+    @patch("routes.api.answer_question", side_effect=LLMTimeoutError("slow"))
+    def test_llm_timeout_is_504(self, _):
+        r = self.client.post("/api/query", json={"question": "q"})
+        self.assertEqual(r.status_code, 504)
 
     @patch("routes.api.answer_question", side_effect=RuntimeError("boom"))
     def test_unexpected_error_is_500_without_leaking_details(self, _):

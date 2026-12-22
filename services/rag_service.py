@@ -1,36 +1,38 @@
+import importlib
+import logging
+import threading
 from datetime import datetime, timezone
 
 from config import (
-    DEFAULT_HISTORY_LIMIT,
-    NUM_CANDIDATES,
-    TOP_K,
-    VECTOR_FIELD,
-    VECTOR_INDEX_NAME,
-    get_ollama_host,
-    get_ollama_model,
+    ConfigError, DEFAULT_HISTORY_LIMIT, LLM_TEMPERATURE, NUM_CANDIDATES, SOURCE_EXCERPT_CHARS,
+    TOP_K, VECTOR_FIELD, VECTOR_INDEX_NAME, get_min_similarity_score,
+    get_mistral_model, get_mistral_timeout_ms, require_env,
 )
 from db.mongo import get_db
-from exceptions import LLMError, RetrievalError
+from exceptions import EduPilotError, LLMError, LLMTimeoutError, RetrievalError
 from services.embedding_service import embed_texts
 
+logger = logging.getLogger("edupilot")
 
 NO_ANSWER = "I could not find relevant information."
-
 
 SYSTEM_PROMPT = """You are an academic research assistant.
 Answer only using the supplied research context.
 If the context does not contain enough information,
 say that the information is not available.
-Do not invent facts."""
-
+Do not invent facts.
+Cite the passages you used as [Source N]."""
 
 _llm_client = None
+_llm_lock = threading.Lock()
 
 
 def retrieve_chunks(question, limit=TOP_K):
-    """Embed the question and run an Atlas $vectorSearch over stored chunks."""
-    query_vector = embed_texts([question])[0]
+    """Embed the question and run an Atlas $vectorSearch over stored chunks.
 
+    Chunks scoring below MIN_SIMILARITY_SCORE (0 = keep all) are dropped.
+    """
+    query_vector = embed_texts([question])[0]
     pipeline = [
         {
             "$vectorSearch": {
@@ -43,24 +45,25 @@ def retrieve_chunks(question, limit=TOP_K):
         },
         {
             "$project": {
-                "_id": 1,
-                "document_id": 1,
-                "filename": 1,
-                "page": 1,
-                "chunk_index": 1,
-                "text": 1,
+                "_id": 1, "document_id": 1, "filename": 1, "page": 1,
+                "chunk_index": 1, "text": 1,
                 "score": {"$meta": "vectorSearchScore"},
             }
         },
     ]
-
     try:
-        return list(get_db().chunks.aggregate(pipeline))
+        results = list(get_db().chunks.aggregate(pipeline))
+    except (EduPilotError, ConfigError):
+        raise
     except Exception as exc:
+        logger.exception("Vector search failed")
         raise RetrievalError(
-            f"Vector search failed. Make sure the Atlas index "
-            f"'{VECTOR_INDEX_NAME}' exists and is queryable (see README)."
+            f"Vector search failed. Make sure the Atlas index '{VECTOR_INDEX_NAME}' exists "
+            "and is queryable (see README)."
         ) from exc
+
+    min_score = get_min_similarity_score()
+    return [r for r in results if r.get("score", 0) >= min_score]
 
 
 def build_context(results):
@@ -72,58 +75,88 @@ def build_context(results):
 
 
 def get_llm_client():
-    """Return a client connected to the local Ollama server."""
     global _llm_client
-
     if _llm_client is None:
-        try:
-            import ollama
-        except ImportError as exc:
-            raise LLMError(
-                "The ollama Python package is not installed. "
-                "Run: pip install ollama"
-            ) from exc
-
-        try:
-            _llm_client = ollama.Client(host=get_ollama_host())
-        except Exception as exc:
-            raise LLMError(
-                f"Could not connect to the local Ollama server: {exc}"
-            ) from exc
-
+        with _llm_lock:
+            if _llm_client is None:
+                api_key = require_env("MISTRAL_API_KEY")
+                try:
+                    from mistralai.client import Mistral   # mistralai v2+/v3 layout
+                except ImportError:
+                    from mistralai import Mistral          # mistralai v1 layout
+                _llm_client = Mistral(api_key=api_key, timeout_ms=get_mistral_timeout_ms())
     return _llm_client
 
 
-def generate_answer(question, context):
-    """Ask the local Mistral model through Ollama."""
-    client = get_llm_client()
+def _is_timeout(exc):
+    """True for a timeout raised by the Mistral SDK's HTTP client, or any *Timeout* error.
 
-    user_prompt = (
-        f"Research context:\n{context}\n\n"
-        f"Question:\n{question}"
-    )
+    Older mistralai releases use httpx, recent ones (3.13) use httpx2.
+    """
+    for module_name in ("httpx2", "httpx"):
+        try:
+            http_client = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        if isinstance(exc, http_client.TimeoutException):
+            return True
+    return isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower()
 
+
+def extract_answer_text(response):
+    """Return the answer text from a chat completion, or raise LLMError.
+
+    Mistral may return ``content`` as a string or as a list of chunks (text,
+    reasoning, ...). Only text chunks form the answer. An empty or missing
+    answer is an error: it must never be shown or logged as a real answer.
+    """
     try:
-        response = client.chat(
-            model=get_ollama_model(),
+        content = response.choices[0].message.content
+    except (AttributeError, IndexError, TypeError):
+        content = None
+
+    if isinstance(content, list):
+        parts = []
+        for chunk in content:
+            text = chunk.get("text") if isinstance(chunk, dict) else getattr(chunk, "text", None)
+            kind = chunk.get("type") if isinstance(chunk, dict) else getattr(chunk, "type", "text")
+            if isinstance(text, str) and kind in (None, "text"):
+                parts.append(text)
+        content = "".join(parts)
+
+    if not isinstance(content, str) or not content.strip():
+        raise LLMError("The language model returned an empty or malformed response.")
+    return content.strip()
+
+
+def generate_answer(question, context):
+    """Ask Mistral to answer strictly from the supplied context."""
+    client = get_llm_client()
+    user_prompt = f"Research context:\n{context}\n\nQuestion:\n{question}"
+    try:
+        response = client.chat.complete(
+            model=get_mistral_model(),
             messages=[
-                {
-                    "role": "system",
-                    "content": SYSTEM_PROMPT,
-                },
-                {
-                    "role": "user",
-                    "content": user_prompt,
-                },
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
             ],
+            temperature=LLM_TEMPERATURE,
         )
-
-        return response["message"]["content"]
-
     except Exception as exc:
-        raise LLMError(
-            f"The local language model request failed: {exc}"
-        ) from exc
+        logger.exception("Mistral request failed")
+        if _is_timeout(exc):
+            raise LLMTimeoutError(
+                "The language model did not respond in time. Please try again."
+            ) from exc
+        raise LLMError("The language model request failed. Please try again later.") from exc
+    return extract_answer_text(response)
+
+
+def _excerpt(text):
+    text = " ".join((text or "").split())
+    if len(text) <= SOURCE_EXCERPT_CHARS:
+        return text
+    return text[:SOURCE_EXCERPT_CHARS].rsplit(" ", 1)[0] + " ..."
 
 
 def answer_question(question):
@@ -132,40 +165,22 @@ def answer_question(question):
     results = retrieve_chunks(question)
 
     if not results:
-        db.queries.insert_one(
-            {
-                "question": question,
-                "answer": NO_ANSWER,
-                "retrieved_chunks": [],
-                "created_at": datetime.now(timezone.utc),
-            }
-        )
+        db.queries.insert_one({
+            "question": question, "answer": NO_ANSWER,
+            "retrieved_chunks": [], "created_at": datetime.now(timezone.utc),
+        })
+        return {"answer": NO_ANSWER, "sources": []}   # LLM is never called without context
 
-        return {
-            "answer": NO_ANSWER,
-            "sources": [],
-        }
+    answer = generate_answer(question, build_context(results))
 
-    answer = generate_answer(
-        question,
-        build_context(results),
-    )
-
-    db.queries.insert_one(
-        {
-            "question": question,
-            "answer": answer,
-            "retrieved_chunks": [
-                {
-                    "chunk_id": r["_id"],
-                    "score": r["score"],
-                }
-                for r in results
-            ],
-            "created_at": datetime.now(timezone.utc),
-        }
-    )
-
+    db.queries.insert_one({
+        "question": question,
+        "answer": answer,
+        "retrieved_chunks": [
+            {"chunk_id": r["_id"], "score": r["score"]} for r in results
+        ],
+        "created_at": datetime.now(timezone.utc),
+    })
     return {
         "answer": answer,
         "sources": [
@@ -173,6 +188,7 @@ def answer_question(question):
                 "filename": r["filename"],
                 "page": r["page"],
                 "score": r["score"],
+                "excerpt": _excerpt(r.get("text")),
             }
             for r in results
         ],
@@ -181,23 +197,12 @@ def answer_question(question):
 
 def list_queries(limit=DEFAULT_HISTORY_LIMIT):
     """Query history, newest first."""
-    cursor = (
-        get_db()
-        .queries
-        .find()
-        .sort("created_at", -1)
-        .limit(limit)
-    )
-
+    cursor = get_db().queries.find().sort("created_at", -1).limit(limit)
     return [
         {
             "question": q.get("question"),
             "answer": q.get("answer"),
-            "created_at": (
-                q["created_at"].isoformat()
-                if q.get("created_at")
-                else None
-            ),
+            "created_at": q["created_at"].isoformat() if q.get("created_at") else None,
         }
         for q in cursor
     ]

@@ -1,4 +1,9 @@
-"""Application errors. Each carries the HTTP status the API should return."""
+"""Application errors. Each carries the HTTP status the API should return.
+
+Messages of these errors are shown to the user, so they must never contain
+internal details (stack traces, hostnames, raw upstream responses). Those
+are written to the server log instead.
+"""
 
 
 class EduPilotError(Exception):
@@ -6,8 +11,13 @@ class EduPilotError(Exception):
 
 
 class DocumentError(EduPilotError):
-    """The uploaded PDF cannot be processed (corrupt, encrypted, no text)."""
+    """The uploaded PDF cannot be processed (empty, corrupt, encrypted, no text)."""
     status_code = 422
+
+
+class DuplicateDocumentError(EduPilotError):
+    """The same PDF (byte-for-byte) is already indexed."""
+    status_code = 409
 
 
 class IngestionError(EduPilotError):
@@ -19,9 +29,18 @@ class DatabaseUnavailable(EduPilotError):
     status_code = 503
 
 
+class EmbeddingError(EduPilotError):
+    """The Sentence Transformers model could not be loaded or run."""
+    status_code = 503
+
+
 class RetrievalError(EduPilotError):
     status_code = 503
 
 
 class LLMError(EduPilotError):
     status_code = 502
+
+
+class LLMTimeoutError(LLMError):
+    status_code = 504
