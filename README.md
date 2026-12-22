@@ -1,19 +1,16 @@
 # EduPilot AI
 
-An academic research assistant. Upload a research PDF, ask a question, and get an answer
-that is generated **only** from the retrieved passages of your documents, with the
-filename and page of every source.
+## Overview
 
-**Stack:** Python, Flask (REST APIs), RAG, Mistral LLM, NLP (cleaning + chunking),
-Sentence Transformers (`BAAI/bge-small-en-v1.5`), MongoDB + MongoDB Atlas Vector Search, PyMuPDF.
+EduPilot AI is an academic research assistant. Upload a research PDF, ask a question, and get an answer that is generated **only** from the retrieved passages of your documents, with the filename and page of every source.
 
-## Problem statement
+## Problem Statement
 
 Finding one fact in a stack of research papers means searching each PDF by hand, and a general
 chatbot may answer from memory with no way to check it. EduPilot AI answers from your own PDFs and
 shows the file, page and passage behind each answer.
 
-## Key features
+## Key Features
 
 - Upload text PDFs (drag and drop) and index them automatically.
 - Ask questions and get answers restricted to the retrieved passages, cited as `[Source N]`.
@@ -21,6 +18,19 @@ shows the file, page and passage behind each answer.
 - Browse indexed documents and recent questions with their answers.
 - Duplicate, empty, corrupt, password-protected and image-only PDFs are rejected with a clear message.
 - Clear JSON errors for missing configuration, unavailable services and LLM timeouts.
+
+## Technology Stack
+
+| Purpose | Technology |
+| --- | --- |
+| Language | Python 3.10+ |
+| Web framework | Flask (REST API) |
+| LLM | Mistral, through the Mistral API |
+| Embeddings | Sentence Transformers (`BAAI/bge-small-en-v1.5`) |
+| Database and vector search | MongoDB Atlas with Atlas Vector Search |
+| PDF extraction | PyMuPDF |
+| Frontend | HTML, CSS, JavaScript |
+| Tests | pytest |
 
 ## Screenshots
 
@@ -37,7 +47,7 @@ The question is deliberately not covered by the PDF, so the app says so instead 
 *This result was recorded in an earlier run, with Mistral running locally, and is replayed here in the current page
 design. A live answer also shows a short excerpt under each source.*
 
-## How it works
+## System Architecture
 
 ```
 Upload:  PDF -> extract text per page -> clean -> chunk (450 words, 75 overlap)
@@ -47,6 +57,8 @@ Ask:     question -> embed (same model) -> Atlas $vectorSearch (top 5 chunks)
              -> build labelled context -> Mistral (answer only from context)
              -> answer + sources -> saved in query history
 ```
+
+### Processing steps
 
 | Step | Module | What / why / data flow |
 |---|---|---|
@@ -60,9 +72,39 @@ Ask:     question -> embed (same model) -> Atlas $vectorSearch (top 5 chunks)
 | Generate | `services/rag_service.generate_answer` | System prompt: answer only from the context, say so if the information is missing, never invent facts, cite passages as `[Source N]`. Temperature 0.2, request timeout `MISTRAL_TIMEOUT_SECONDS`. Empty or malformed model replies raise an error instead of being shown as an answer. |
 | Log | `services/rag_service.answer_question` | Saves question, answer, and `{chunk_id, score}` for each retrieved chunk in `queries`. If retrieval is empty (or every chunk is below the threshold) the LLM is **not** called. Failed LLM calls are not logged as answers. |
 
-## Setup
+## Project Structure
 
-Requires Python 3.10+, a MongoDB Atlas cluster (free M0 works) and a Mistral API key.
+```text
+EduPilot-AI/
+├── app.py                           Flask app factory, error handlers, dashboard route
+├── config.py                        RAG parameters and environment helpers
+├── exceptions.py                    errors with HTTP status codes
+├── requirements.txt                 runtime dependencies
+├── requirements-dev.txt             test dependencies
+├── .env.example                     template for local settings
+├── routes/api.py                    REST endpoints (validation only)
+├── services/document_service.py     ingestion pipeline, document listing
+├── services/embedding_service.py    Sentence Transformer wrapper
+├── services/rag_service.py          retrieval, context, Mistral call, query history
+├── db/mongo.py                      lazy MongoDB connection
+├── utils/pdf_utils.py               PDF text extraction
+├── utils/text_utils.py              cleaning and chunking
+├── scripts/create_vector_index.py   creates the Atlas vector index
+├── templates/, static/              dashboard (HTML, CSS, JavaScript)
+├── screenshots/                     images used in this README
+└── tests/                           unit tests
+```
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3.10 or newer
+- A MongoDB Atlas cluster (the free M0 tier works)
+- A Mistral API key
+- Internet access on the first upload, which downloads the embedding model (~130 MB) from Hugging Face
+
+### Installation
 
 ```bash
 git clone https://github.com/kethan1906/EduPilot-AI.git
@@ -73,7 +115,9 @@ pip install -r requirements.txt
 cp .env.example .env             # Windows: copy .env.example .env   (then edit .env)
 ```
 
-### Environment variables (`.env`)
+### Configuration
+
+Settings are read from `.env`.
 
 | Variable | Required | Meaning |
 |---|---|---|
@@ -87,7 +131,7 @@ cp .env.example .env             # Windows: copy .env.example .env   (then edit 
 
 Missing variables produce a clear `503` JSON error naming the variable; they never crash at import. Invalid numbers (for example `MAX_UPLOAD_MB=lots`) produce a `ConfigError` naming the variable.
 
-### MongoDB Atlas configuration
+### Database setup
 
 1. Create a free cluster, add a database user, and under **Network Access** allow your IP.
 2. Put the connection string in `MONGODB_URI`.
@@ -108,15 +152,31 @@ Missing variables produce a clear `503` JSON error naming the variable; they nev
    Wait until the index shows **Active** before asking questions. A missing/building index is the most common
    reason for "could not find relevant information" or a `503` retrieval error.
 
-The first upload downloads the embedding model (~130 MB) from Hugging Face, so it needs internet and is slow once.
-
-## Run
+### Running the application
 
 ```bash
-python app.py          # http://127.0.0.1:5000   (FLASK_DEBUG=1 for debug mode)
+python app.py
 ```
 
-## API
+Open http://127.0.0.1:5000. Set `FLASK_DEBUG=1` for debug mode.
+
+### Using the dashboard
+
+1. **Library (left):** choose or drag a PDF onto the upload area and select **Upload and index**. Each document shows its status (`ready`, `failed`, `processing`), chunk count and upload time.
+2. **Ask your library:** type a question and select **Ask** (or press Ctrl/Cmd + Enter).
+3. **Answer:** shown in a speech bubble. Below it, each source is a numbered caption box with the file, page, similarity score and a short excerpt of the passage, so you can check the answer against the text. Numbers match the `[Source N]` citations in the answer.
+4. **Recent questions:** your last 20 questions and answers.
+
+The page uses the Bowlby One and Atkinson Hyperlegible web fonts when it has internet access, and falls back to system fonts offline.
+
+## API Reference
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/documents` | Upload and index a PDF |
+| `GET` | `/api/documents` | List documents with status and chunk count |
+| `POST` | `/api/query` | Ask a question |
+| `GET` | `/api/queries?limit=20` | Recent questions and answers (`limit` is clamped to 1..100) |
 
 **`POST /api/documents`** (multipart form, field `file`)
 ```bash
@@ -140,23 +200,17 @@ curl -X POST http://127.0.0.1:5000/api/query -H "Content-Type: application/json"
 # 504 LLM did not answer within MISTRAL_TIMEOUT_SECONDS
 ```
 
-Two read endpoints are additions to the original specification, used by the dashboard to show stored metadata and history:
-`GET /api/documents` and `GET /api/queries?limit=20` (limit is clamped to 1..100).
-
 Error responses never include stack traces or raw upstream messages; details go to the server log.
 
-## Using the dashboard
+## Implementation Details
 
-Open `http://127.0.0.1:5000`.
+- Mongo client, embedding model and Mistral client are created on first use instead of at import, so missing config gives a clear error rather than a startup crash.
+- A PDF with no extractable text is marked `failed` (422) rather than `ready` with zero chunks; partial chunks are removed if ingestion fails.
+- Empty retrieval is also written to query history.
+- `chunk_text` rejects `overlap >= chunk_size` (it would loop forever).
+- Mistral SDK import supports both the v1 (`from mistralai import Mistral`) and v2/v3 (`from mistralai.client import Mistral`) layouts; tested with `mistralai` 3.13.
 
-1. **Library (left):** choose or drag a PDF onto the upload area and select **Upload and index**. Each document shows its status (`ready`, `failed`, `processing`), chunk count and upload time.
-2. **Ask your library:** type a question and select **Ask** (or press Ctrl/Cmd + Enter).
-3. **Answer:** shown in a speech bubble. Below it, each source is a numbered caption box with the file, page, similarity score and a short excerpt of the passage, so you can check the answer against the text. Numbers match the `[Source N]` citations in the answer.
-4. **Recent questions:** your last 20 questions and answers.
-
-The page uses the Bowlby One and Atkinson Hyperlegible web fonts when it has internet access, and falls back to system fonts offline.
-
-## Tests
+## Testing
 
 ```bash
 pip install -r requirements-dev.txt
@@ -172,34 +226,7 @@ and configuration validation.
 
 **Not covered by automated tests:** a live MongoDB Atlas `$vectorSearch`, downloading and running the real
 `bge-small-en-v1.5` model, and real Mistral calls. These need your Atlas cluster, internet access and an API key;
-verify them once with the steps in *Setup* and *Run*.
-
-## Project structure
-
-```
-app.py                      Flask app factory, error handlers, dashboard route
-config.py                   RAG parameters, env helpers
-exceptions.py               Errors with HTTP status codes
-routes/api.py               REST endpoints (validation only)
-services/document_service.py  Ingestion pipeline, document listing
-services/embedding_service.py Sentence Transformer wrapper
-services/rag_service.py     Retrieval, context, Mistral call, query history
-db/mongo.py                 Lazy MongoDB connection
-utils/pdf_utils.py          PDF text extraction
-utils/text_utils.py         Cleaning and chunking
-scripts/create_vector_index.py  Creates the Atlas vector index
-templates/ static/          Dashboard (HTML / CSS / fetch-based JS)
-screenshots/                Images used in this README
-tests/                      Unit tests
-```
-
-## Implementation notes
-
-- Mongo client, embedding model and Mistral client are created on first use instead of at import, so missing config gives a clear error rather than a startup crash.
-- A PDF with no extractable text is marked `failed` (422) rather than `ready` with zero chunks; partial chunks are removed if ingestion fails.
-- Empty retrieval is also written to query history.
-- `chunk_text` rejects `overlap >= chunk_size` (it would loop forever).
-- Mistral SDK import supports both the v1 (`from mistralai import Mistral`) and v2/v3 (`from mistralai.client import Mistral`) layouts; tested with `mistralai` 3.13.
+verify them once with the steps in [Getting Started](#getting-started).
 
 ## Limitations
 
@@ -212,7 +239,7 @@ tests/                      Unit tests
 - Ingestion runs synchronously inside the upload request; large PDFs take a while.
 - No retrieval-quality or answer-quality evaluation has been performed, so no accuracy claims are made.
 
-## Future improvements
+## Future Improvements
 
 These are **not implemented**.
 
@@ -224,4 +251,7 @@ These are **not implemented**.
 
 ## Author
 
-**M. Srinikethan** – B.Tech, Data Science – GitHub: [@kethan1906](https://github.com/kethan1906)
+**M. Srinikethan**  
+B.Tech, Data Science  
+VNR Vignana Jyothi Institute of Engineering and Technology (VNR VJIET)  
+GitHub: [@kethan1906](https://github.com/kethan1906)
