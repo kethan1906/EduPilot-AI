@@ -28,11 +28,14 @@ shows the file, page and passage behind each answer.
 | --- | --- |
 | ![EduPilot AI dashboard](screenshots/dashboard.png) | ![PDF selected and question typed](screenshots/document-upload.png) |
 
-Answer with its sources, captured on an **earlier version** of the project (older page design, with the
-Mistral model running locally). The question is deliberately not covered by the PDF, so the app says so
-instead of guessing:
+**Answer with its sources**
 
-![Answer with sources, earlier version](screenshots/grounded-answer.png)
+The question is deliberately not covered by the PDF, so the app says so instead of guessing.
+
+![Answer with sources](screenshots/grounded-answer.png)
+
+*This result was recorded in an earlier run, with Mistral running locally, and is replayed here in the current page
+design. A live answer also shows a short excerpt under each source.*
 
 ## How it works
 
