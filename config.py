@@ -4,6 +4,12 @@ import os
 # --- RAG parameters (from the project specification) ---
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 EMBEDDING_DIMENSIONS = 384          # output size of bge-small-en-v1.5
+# Compressed (int8) ONNX copy of the same model, pinned to one exact version.
+EMBEDDING_ONNX_REPO = "Xenova/bge-small-en-v1.5"
+EMBEDDING_ONNX_REVISION = "ea104dacec62c0de699686887e3f920caeb4f3e3"
+EMBEDDING_ONNX_FILE = "onnx/model_quantized.onnx"
+EMBEDDING_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_cache")
+EMBEDDING_MAX_TOKENS = 512          # longest input the model accepts
 CHUNK_SIZE = 450                    # words per chunk
 CHUNK_OVERLAP = 75                  # words shared between consecutive chunks
 TOP_K = 5                           # chunks passed to the LLM
@@ -67,6 +73,24 @@ def get_min_similarity_score():
     if value > 1:
         raise ConfigError("Environment variable MIN_SIMILARITY_SCORE must be between 0 and 1.")
     return value
+
+
+def get_upload_passcode():
+    """Passcode needed to upload PDFs, or "" if uploads are open (local use).
+
+    On a public server UPLOAD_PASSCODE_REQUIRED=1 makes a missing passcode an
+    error, so uploads can never be left open by accident.
+    """
+    passcode = os.environ.get("UPLOAD_PASSCODE", "").strip()
+    if not passcode and os.environ.get("UPLOAD_PASSCODE_REQUIRED") == "1":
+        raise ConfigError("Uploads are disabled: UPLOAD_PASSCODE is not set on the server.")
+    return passcode
+
+
+def upload_needs_passcode():
+    """True if the page should show the passcode box."""
+    return bool(os.environ.get("UPLOAD_PASSCODE", "").strip()
+                or os.environ.get("UPLOAD_PASSCODE_REQUIRED") == "1")
 
 
 def get_max_upload_bytes():

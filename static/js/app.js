@@ -147,7 +147,11 @@ $("uploadForm").addEventListener("submit", async (event) => {
   if (!file) { setStatus("Choose a PDF first.", "err"); return; }
   if (!file.name.toLowerCase().endsWith(".pdf")) { setStatus("Only PDF files are supported.", "err"); return; }
 
+  const passcodeInput = $("passcodeInput");   // only on the page when a passcode is required
+  if (passcodeInput && !passcodeInput.value.trim()) { setStatus("Enter the upload passcode.", "err"); return; }
+
   const formData = new FormData();
+  if (passcodeInput) formData.append("passcode", passcodeInput.value);
   formData.append("file", file);
   const button = $("uploadButton");
   button.disabled = true;

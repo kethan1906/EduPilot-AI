@@ -26,7 +26,7 @@ shows the file, page and passage behind each answer.
 | Language | Python 3.10+ |
 | Web framework | Flask (REST API) |
 | LLM | Mistral, through the Mistral API |
-| Embeddings | Sentence Transformers (`BAAI/bge-small-en-v1.5`) |
+| Embeddings | `BAAI/bge-small-en-v1.5` (int8 ONNX copy, run with ONNX Runtime) |
 | Database and vector search | MongoDB Atlas with Atlas Vector Search |
 | PDF extraction | PyMuPDF |
 | Frontend | HTML, CSS, JavaScript |
@@ -84,7 +84,7 @@ EduPilot-AI/
 ├── .env.example                     template for local settings
 ├── routes/api.py                    REST endpoints (validation only)
 ├── services/document_service.py     ingestion pipeline, document listing
-├── services/embedding_service.py    Sentence Transformer wrapper
+├── services/embedding_service.py    embedding model wrapper (ONNX Runtime)
 ├── services/rag_service.py          retrieval, context, Mistral call, query history
 ├── db/mongo.py                      lazy MongoDB connection
 ├── utils/pdf_utils.py               PDF text extraction
@@ -102,7 +102,7 @@ EduPilot-AI/
 - Python 3.10 or newer
 - A MongoDB Atlas cluster (the free M0 tier works)
 - A Mistral API key
-- Internet access on the first upload, which downloads the embedding model (~130 MB) from Hugging Face
+- Internet access on the first upload, which downloads the embedding model (~35 MB) from Hugging Face
 
 ### Installation
 
@@ -125,6 +125,7 @@ Settings are read from `.env`.
 | `MONGODB_DB` | no (`edupilot`) | Database name |
 | `MISTRAL_API_KEY` | yes | Mistral API key |
 | `MISTRAL_MODEL` | no (`mistral-large-latest`) | Chat model |
+| `UPLOAD_PASSCODE` | no | Passcode needed to upload PDFs; empty leaves uploads open. `UPLOAD_PASSCODE_REQUIRED=1` blocks uploads until one is set |
 | `MAX_UPLOAD_MB` | no (`25`) | Upload size limit |
 | `MISTRAL_TIMEOUT_SECONDS` | no (`60`) | Seconds before a Mistral request is abandoned (`504`) |
 | `MIN_SIMILARITY_SCORE` | no (`0`, off) | Ignore chunks whose Atlas score (0..1) is below this. No default threshold is set because none has been calibrated on real documents; tune it on your own data. |

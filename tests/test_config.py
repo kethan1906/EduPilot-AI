@@ -38,34 +38,24 @@ class EmbeddingModelLoadingTests(unittest.TestCase):
         loads = []
 
         class SlowModel:
-            def __init__(self, name):
-                loads.append(name)
+            def __init__(self, tokenizer_path, model_path):
+                loads.append(model_path)
                 threading.Event().wait(0.05)   # widen the race window
 
-        import sys
-        import types
-        fake = types.ModuleType("sentence_transformers")
-        fake.SentenceTransformer = SlowModel
         embedding_service._model = None
-        with patch.dict(sys.modules, {"sentence_transformers": fake}):
+        with patch.object(embedding_service, "download_model", return_value=("tok", "model")), \
+             patch.object(embedding_service, "OnnxEmbedder", SlowModel):
             threads = [threading.Thread(target=embedding_service.get_model) for _ in range(8)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join()
-        self.assertEqual(loads, [config.EMBEDDING_MODEL])
+        self.assertEqual(loads, ["model"])
 
     def test_model_load_failure_becomes_embedding_error_503(self):
-        import sys
-        import types
-
-        def fail(name):
-            raise OSError("cannot reach huggingface.co")
-
-        fake = types.ModuleType("sentence_transformers")
-        fake.SentenceTransformer = fail
         embedding_service._model = None
-        with patch.dict(sys.modules, {"sentence_transformers": fake}):
+        with patch.object(embedding_service, "download_model",
+                          side_effect=OSError("cannot reach huggingface.co")):
             with self.assertRaises(EmbeddingError) as ctx:
                 embedding_service.get_model()
         self.assertEqual(ctx.exception.status_code, 503)

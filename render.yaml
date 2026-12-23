@@ -1,0 +1,32 @@
+# Render Blueprint: tells Render how to build and run this app.
+# Docs: https://render.com/docs/blueprint-spec
+# "sync: false" values are secrets: you type them in Render, they are never stored here.
+services:
+  - type: web
+    name: edupilot-ai-kethan
+    runtime: python
+    plan: free
+    region: singapore
+    branch: deploy/render
+    buildCommand: pip install -r requirements.txt && python scripts/download_model.py
+    # Creates the Atlas vector index if it is missing; the app still starts if Atlas is unreachable.
+    startCommand: (python scripts/create_vector_index.py || echo "Vector index not checked, see the error above"); exec gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 300 --access-logfile -
+    healthCheckPath: /
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: MONGODB_URI
+        sync: false
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: UPLOAD_PASSCODE
+        sync: false
+      - key: UPLOAD_PASSCODE_REQUIRED
+        value: "1"
+      - key: MONGODB_DB
+        value: edupilot
+      - key: MISTRAL_MODEL
+        value: mistral-large-latest
+      - key: MALLOC_ARENA_MAX
+        value: "2"  # keeps memory use low on the free 512 MB server

@@ -1,6 +1,8 @@
+import hmac
+
 from flask import Blueprint, jsonify, request
 
-from config import DEFAULT_HISTORY_LIMIT, MAX_QUESTION_CHARS
+from config import DEFAULT_HISTORY_LIMIT, MAX_QUESTION_CHARS, get_upload_passcode
 from services.document_service import ingest_document, list_documents
 from services.rag_service import answer_question, list_queries
 
@@ -11,8 +13,20 @@ def _error(message, status):
     return jsonify({"error": message}), status
 
 
+def _passcode_ok():
+    """Only people with the passcode may upload. Asking questions stays open."""
+    expected = get_upload_passcode()
+    if not expected:
+        return True
+    given = request.form.get("passcode", "").strip()
+    # compare_digest takes the same time for any wrong guess
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+
 @api.post("/documents")
 def upload_document():
+    if not _passcode_ok():
+        return _error("Wrong or missing upload passcode", 401)
     file = request.files.get("file")
     if not file or not file.filename:
         return _error("No file uploaded", 400)

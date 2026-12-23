@@ -32,6 +32,13 @@
           <span class="dropzone-hint">Text PDFs only, up to the server's upload limit</span>
           <input id="fileInput" type="file" accept="application/pdf,.pdf">
         </label>
+        {% if upload_needs_passcode %}
+        <label class="passcode" for="passcodeInput">
+          <span>Upload passcode</span>
+          <input id="passcodeInput" type="password" autocomplete="off" maxlength="200">
+          <span class="dropzone-hint">Only the owner can add PDFs. Anyone can ask questions.</span>
+        </label>
+        {% endif %}
         <button type="submit" id="uploadButton" class="btn btn-primary btn-block">Upload and index</button>
       </form>
       <p id="uploadStatus" class="status" role="status" aria-live="polite"></p>

@@ -6,7 +6,7 @@ from werkzeug.exceptions import HTTPException
 
 load_dotenv()
 
-from config import ConfigError, get_max_upload_bytes  # noqa: E402
+from config import ConfigError, get_max_upload_bytes, upload_needs_passcode  # noqa: E402
 from exceptions import EduPilotError  # noqa: E402
 from routes.api import api  # noqa: E402
 
@@ -20,7 +20,7 @@ def create_app():
 
     @app.get("/")
     def home():
-        return render_template("index.html")
+        return render_template("index.html", upload_needs_passcode=upload_needs_passcode())
 
     @app.errorhandler(ConfigError)
     def handle_config_error(exc):

@@ -96,6 +96,13 @@ h1, h2, h3 { margin: 0; line-height: 1.2; }
 .dropzone-text { font-weight: 700; }
 .dropzone-hint { font-size: 13px; color: var(--ink-soft); }
 
+.passcode { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-weight: 700; }
+.passcode .dropzone-hint { font-weight: 400; }
+.passcode input {
+  width: 100%; font: inherit; color: var(--ink); padding: 8px 12px;
+  border: var(--line-thin); border-radius: 8px; background: #fff;
+}
+
 .status { min-height: 1.5em; margin: 12px 0 0; font-size: 15px; color: var(--ink-soft); }
 .status.ok { color: var(--go); font-weight: 700; }
 .status.err { color: var(--alert); font-weight: 700; }

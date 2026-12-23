@@ -30,7 +30,7 @@ class DatabaseUnavailable(EduPilotError):
 
 
 class EmbeddingError(EduPilotError):
-    """The Sentence Transformers model could not be loaded or run."""
+    """The embedding model could not be loaded or run."""
     status_code = 503
 
 
