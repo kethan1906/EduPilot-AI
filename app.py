@@ -22,6 +22,12 @@ def create_app():
     def home():
         return render_template("index.html", upload_needs_passcode=upload_needs_passcode())
 
+    @app.after_request
+    def security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        return response
+
     @app.errorhandler(ConfigError)
     def handle_config_error(exc):
         return jsonify({"error": str(exc)}), 503
