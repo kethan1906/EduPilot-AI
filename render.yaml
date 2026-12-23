@@ -27,6 +27,6 @@ services:
       - key: MONGODB_DB
         value: edupilot
       - key: MISTRAL_MODEL
-        value: mistral-large-2512  # Mistral Large 3: allowed on the free plan, with the highest limit
+        value: mistral-small-latest  # the free Mistral plan refuses the Large models (HTTP 403)
       - key: MALLOC_ARENA_MAX
         value: "2"  # keeps memory use low on the free 512 MB server
