@@ -1,4 +1,5 @@
 import logging
+import re
 import threading
 from datetime import datetime, timezone
 
@@ -20,7 +21,8 @@ Answer only using the supplied research context.
 If the context does not contain enough information,
 say that the information is not available.
 Do not invent facts.
-Cite the passages you used as [Source N]."""
+Cite the passages you used as [Source N].
+Write plain text only: no Markdown, asterisks, headings or tables."""
 
 _llm_client = None
 _llm_lock = threading.Lock()
@@ -164,7 +166,15 @@ def generate_answer(question, context):
         if busy:
             raise LLMBusyError(busy) from exc
         raise LLMError("The language model request failed. Please try again later.") from exc
-    return extract_answer_text(response)
+    return tidy_answer(extract_answer_text(response))
+
+
+def tidy_answer(text):
+    """The page shows plain text, so turn leftover Markdown and 【】 citations into it."""
+    text = re.sub(r"\s*【\s*Source\s*(\d+)[^】]*】", r" [Source \1]", text)
+    text = re.sub(r"(?m)^(\s*)\*\s+", r"\1- ", text)            # "* item" -> "- item"
+    text = re.sub(r"(?<!\w)\*\*(\S(?:.*?\S)?)\*\*(?!\w)", r"\1", text)      # **bold** -> bold
+    return re.sub(r"(?m)^#{1,6}\s+", "", text)
 
 
 def _excerpt(text):

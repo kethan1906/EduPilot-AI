@@ -130,6 +130,17 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(created, [{"api_key": "test-key", "timeout": 12.0, "max_retries": 0}])
 
 
+class TidyAnswerTests(unittest.TestCase):
+    def test_markdown_and_odd_citations_become_plain_text(self):
+        raw = "## Title\n* **Lack of skill** \u2013 text\u3010Source\u202f1\u3011.\n* two \u3010Source 2\u3011"
+        self.assertEqual(rag_service.tidy_answer(raw),
+                         "Title\n- Lack of skill \u2013 text [Source 1].\n- two [Source 2]")
+
+    def test_ordinary_text_and_maths_are_unchanged(self):
+        for text in ("Uses 450 words [Source 1].", "2 * 3 * 4 = 24", "a**2 + b**2", "- item"):
+            self.assertEqual(rag_service.tidy_answer(text), text)
+
+
 class RateLimitTests(unittest.TestCase):
     def _error(self, status, text):
         import groq
