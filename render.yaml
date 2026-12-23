@@ -28,6 +28,8 @@ services:
         value: edupilot
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b  # free on Groq, no card needed
+      - key: COLLECTION_PREFIX
+        value: demo_  # public library; older documents stay in the unprefixed collections
       - key: PRIVATE_HISTORY
         value: "1"  # visitors see only their own questions
       - key: MALLOC_ARENA_MAX
