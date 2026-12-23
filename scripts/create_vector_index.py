@@ -23,8 +23,8 @@ from db.mongo import get_db  # noqa: E402
 
 def main():
     db = get_db()
-    if "chunks" not in db.list_collection_names():
-        db.create_collection("chunks")
+    if db.chunks.name not in db.database.list_collection_names():
+        db.database.create_collection(db.chunks.name)
     existing = [idx["name"] for idx in db.chunks.list_search_indexes()]
     if VECTOR_INDEX_NAME in existing:
         print(f"Index '{VECTOR_INDEX_NAME}' already exists.")

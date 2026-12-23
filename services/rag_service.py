@@ -1,15 +1,14 @@
-import importlib
 import logging
 import threading
 from datetime import datetime, timezone
 
 from config import (
-    ConfigError, DEFAULT_HISTORY_LIMIT, LLM_TEMPERATURE, NUM_CANDIDATES, SOURCE_EXCERPT_CHARS,
-    TOP_K, VECTOR_FIELD, VECTOR_INDEX_NAME, get_min_similarity_score,
-    get_mistral_model, get_mistral_timeout_ms, require_env,
+    ConfigError, DEFAULT_HISTORY_LIMIT, LLM_MAX_ANSWER_TOKENS, LLM_TEMPERATURE,
+    NUM_CANDIDATES, SOURCE_EXCERPT_CHARS, TOP_K, VECTOR_FIELD, VECTOR_INDEX_NAME,
+    get_groq_model, get_groq_timeout_seconds, get_min_similarity_score, require_env,
 )
 from db.mongo import get_db
-from exceptions import EduPilotError, LLMError, LLMTimeoutError, RetrievalError
+from exceptions import EduPilotError, LLMBusyError, LLMError, LLMTimeoutError, RetrievalError
 from services.embedding_service import embed_texts
 
 logger = logging.getLogger("edupilot")
@@ -79,34 +78,38 @@ def get_llm_client():
     if _llm_client is None:
         with _llm_lock:
             if _llm_client is None:
-                api_key = require_env("MISTRAL_API_KEY")
-                try:
-                    from mistralai.client import Mistral   # mistralai v2+/v3 layout
-                except ImportError:
-                    from mistralai import Mistral          # mistralai v1 layout
-                _llm_client = Mistral(api_key=api_key, timeout_ms=get_mistral_timeout_ms())
+                api_key = require_env("GROQ_API_KEY")
+                from groq import Groq
+
+                # No automatic retries: on the free plan they would only use up
+                # more of the allowance while the visitor waits.
+                _llm_client = Groq(
+                    api_key=api_key, timeout=get_groq_timeout_seconds(), max_retries=0
+                )
     return _llm_client
 
 
 def _is_timeout(exc):
-    """True for a timeout raised by the Mistral SDK's HTTP client, or any *Timeout* error.
-
-    Older mistralai releases use httpx, recent ones (3.13) use httpx2.
-    """
-    for module_name in ("httpx2", "httpx"):
-        try:
-            http_client = importlib.import_module(module_name)
-        except ImportError:
-            continue
-        if isinstance(exc, http_client.TimeoutException):
-            return True
+    """True for the Groq SDK's APITimeoutError, or any other *Timeout* error."""
     return isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower()
+
+
+def _busy_message(exc):
+    """A helpful message if the free Groq allowance was hit, otherwise None."""
+    status = getattr(exc, "status_code", None)
+    if status == 413:   # this one request is bigger than the per-minute allowance
+        return "This question needs more text than the free AI plan allows. Try a more specific question."
+    if status != 429:
+        return None
+    if "per day" in str(exc).lower():
+        return "The free AI allowance for today is used up. Please try again later."
+    return "The free AI service is busy. Please wait a minute and ask again."
 
 
 def extract_answer_text(response):
     """Return the answer text from a chat completion, or raise LLMError.
 
-    Mistral may return ``content`` as a string or as a list of chunks (text,
+    Models may return ``content`` as a string or as a list of chunks (text,
     reasoning, ...). Only text chunks form the answer. An empty or missing
     answer is an error: it must never be shown or logged as a real answer.
     """
@@ -129,25 +132,37 @@ def extract_answer_text(response):
     return content.strip()
 
 
+def _reasoning_options(model):
+    """GPT-OSS models think before answering: keep that short and leave it out of the reply."""
+    if "gpt-oss" in model:
+        return {"reasoning_effort": "low", "include_reasoning": False}
+    return {}
+
+
 def generate_answer(question, context):
-    """Ask Mistral to answer strictly from the supplied context."""
+    """Ask the Groq-hosted model to answer strictly from the supplied context."""
     client = get_llm_client()
     user_prompt = f"Research context:\n{context}\n\nQuestion:\n{question}"
     try:
-        response = client.chat.complete(
-            model=get_mistral_model(),
+        response = client.chat.completions.create(
+            model=get_groq_model(),
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=LLM_TEMPERATURE,
+            max_completion_tokens=LLM_MAX_ANSWER_TOKENS,
+            **_reasoning_options(get_groq_model()),
         )
     except Exception as exc:
-        logger.exception("Mistral request failed")
+        logger.exception("Groq request failed")
         if _is_timeout(exc):
             raise LLMTimeoutError(
                 "The language model did not respond in time. Please try again."
             ) from exc
+        busy = _busy_message(exc)
+        if busy:
+            raise LLMBusyError(busy) from exc
         raise LLMError("The language model request failed. Please try again later.") from exc
     return extract_answer_text(response)
 
@@ -159,14 +174,14 @@ def _excerpt(text):
     return text[:SOURCE_EXCERPT_CHARS].rsplit(" ", 1)[0] + " ..."
 
 
-def answer_question(question):
+def answer_question(question, visitor_id=None):
     """question -> embedding -> retrieval -> context -> LLM -> answer + sources."""
     db = get_db()
     results = retrieve_chunks(question)
 
     if not results:
         db.queries.insert_one({
-            "question": question, "answer": NO_ANSWER,
+            "question": question, "answer": NO_ANSWER, "visitor_id": visitor_id,
             "retrieved_chunks": [], "created_at": datetime.now(timezone.utc),
         })
         return {"answer": NO_ANSWER, "sources": []}   # LLM is never called without context
@@ -176,6 +191,7 @@ def answer_question(question):
     db.queries.insert_one({
         "question": question,
         "answer": answer,
+        "visitor_id": visitor_id,
         "retrieved_chunks": [
             {"chunk_id": r["_id"], "score": r["score"]} for r in results
         ],
@@ -195,9 +211,10 @@ def answer_question(question):
     }
 
 
-def list_queries(limit=DEFAULT_HISTORY_LIMIT):
-    """Query history, newest first."""
-    cursor = get_db().queries.find().sort("created_at", -1).limit(limit)
+def list_queries(limit=DEFAULT_HISTORY_LIMIT, visitor_id=None):
+    """Query history, newest first; only one visitor's own questions if visitor_id is given."""
+    query = {} if visitor_id is None else {"visitor_id": visitor_id}
+    cursor = get_db().queries.find(query).sort("created_at", -1).limit(limit)
     return [
         {
             "question": q.get("question"),

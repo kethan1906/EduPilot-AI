@@ -42,5 +42,10 @@ class LLMError(EduPilotError):
     status_code = 502
 
 
+class LLMBusyError(LLMError):
+    """The free AI allowance is used up for now (per minute or per day)."""
+    status_code = 429
+
+
 class LLMTimeoutError(LLMError):
     status_code = 504

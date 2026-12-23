@@ -18,7 +18,7 @@ services:
         value: 3.13.5
       - key: MONGODB_URI
         sync: false
-      - key: MISTRAL_API_KEY
+      - key: GROQ_API_KEY
         sync: false
       - key: UPLOAD_PASSCODE
         sync: false
@@ -26,7 +26,9 @@ services:
         value: "1"
       - key: MONGODB_DB
         value: edupilot
-      - key: MISTRAL_MODEL
-        value: mistral-small-latest  # the free Mistral plan refuses the Large models (HTTP 403)
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b  # free on Groq, no card needed
+      - key: PRIVATE_HISTORY
+        value: "1"  # visitors see only their own questions
       - key: MALLOC_ARENA_MAX
         value: "2"  # keeps memory use low on the free 512 MB server

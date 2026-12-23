@@ -25,7 +25,7 @@ shows the file, page and passage behind each answer.
 | --- | --- |
 | Language | Python 3.10+ |
 | Web framework | Flask (REST API) |
-| LLM | Mistral, through the Mistral API |
+| LLM | GPT-OSS 120B (open model), through the Groq API |
 | Embeddings | `BAAI/bge-small-en-v1.5` (int8 ONNX copy, run with ONNX Runtime) |
 | Database and vector search | MongoDB Atlas with Atlas Vector Search |
 | PDF extraction | PyMuPDF |
@@ -54,7 +54,7 @@ Upload:  PDF -> extract text per page -> clean -> chunk (450 words, 75 overlap)
              -> embed each chunk -> store chunks + vectors in MongoDB
 
 Ask:     question -> embed (same model) -> Atlas $vectorSearch (top 5 chunks)
-             -> build labelled context -> Mistral (answer only from context)
+             -> build labelled context -> Groq (answer only from context)
              -> answer + sources -> saved in query history
 ```
 
@@ -69,7 +69,7 @@ Ask:     question -> embed (same model) -> Atlas $vectorSearch (top 5 chunks)
 | Embed | `services/embedding_service.py` | Same model for chunks and questions (required for comparable vectors), L2-normalised, converted to plain lists for BSON. The model loads once, on first use, behind a lock so concurrent first requests never load it twice. A load failure returns `503` with a clear message. |
 | Store | `services/document_service.py` | `documents` (metadata, SHA-256 of the file, status), `chunks` (text, page, embedding). Status goes `processing` -> `ready` / `failed`. Empty uploads are rejected, and a byte-identical PDF that is already `ready` is rejected with `409` so duplicate passages never crowd the top-5. |
 | Retrieve | `services/rag_service.retrieve_chunks` | Embeds the question and runs `$vectorSearch` (`numCandidates` 50, `limit` 5), returning each chunk's similarity score. Chunks below `MIN_SIMILARITY_SCORE` (off by default) are dropped. |
-| Generate | `services/rag_service.generate_answer` | System prompt: answer only from the context, say so if the information is missing, never invent facts, cite passages as `[Source N]`. Temperature 0.2, request timeout `MISTRAL_TIMEOUT_SECONDS`. Empty or malformed model replies raise an error instead of being shown as an answer. |
+| Generate | `services/rag_service.generate_answer` | System prompt: answer only from the context, say so if the information is missing, never invent facts, cite passages as `[Source N]`. Temperature 0.2, request timeout `GROQ_TIMEOUT_SECONDS`. Empty or malformed model replies raise an error instead of being shown as an answer. |
 | Log | `services/rag_service.answer_question` | Saves question, answer, and `{chunk_id, score}` for each retrieved chunk in `queries`. If retrieval is empty (or every chunk is below the threshold) the LLM is **not** called. Failed LLM calls are not logged as answers. |
 
 ## Project Structure
@@ -85,7 +85,7 @@ EduPilot-AI/
 ├── routes/api.py                    REST endpoints (validation only)
 ├── services/document_service.py     ingestion pipeline, document listing
 ├── services/embedding_service.py    embedding model wrapper (ONNX Runtime)
-├── services/rag_service.py          retrieval, context, Mistral call, query history
+├── services/rag_service.py          retrieval, context, Groq call, query history
 ├── db/mongo.py                      lazy MongoDB connection
 ├── utils/pdf_utils.py               PDF text extraction
 ├── utils/text_utils.py              cleaning and chunking
@@ -101,7 +101,7 @@ EduPilot-AI/
 
 - Python 3.10 or newer
 - A MongoDB Atlas cluster (the free M0 tier works)
-- A Mistral API key
+- A Groq API key (free plan, no card: https://console.groq.com/keys)
 - Internet access on the first upload, which downloads the embedding model (~35 MB) from Hugging Face
 
 ### Installation
@@ -123,11 +123,13 @@ Settings are read from `.env`.
 |---|---|---|
 | `MONGODB_URI` | yes | Atlas connection string |
 | `MONGODB_DB` | no (`edupilot`) | Database name |
-| `MISTRAL_API_KEY` | yes | Mistral API key |
-| `MISTRAL_MODEL` | no (`mistral-large-latest`) | Chat model |
+| `GROQ_API_KEY` | yes | Groq API key |
+| `GROQ_MODEL` | no (`openai/gpt-oss-120b`) | Chat model |
+| `PRIVATE_HISTORY` | no (`0`) | `1` shows each visitor only their own questions |
+| `COLLECTION_PREFIX` | no | Use a separate set of collections, for example `demo_` |
 | `UPLOAD_PASSCODE` | no | Passcode needed to upload PDFs; empty leaves uploads open. `UPLOAD_PASSCODE_REQUIRED=1` blocks uploads until one is set |
 | `MAX_UPLOAD_MB` | no (`25`) | Upload size limit |
-| `MISTRAL_TIMEOUT_SECONDS` | no (`60`) | Seconds before a Mistral request is abandoned (`504`) |
+| `GROQ_TIMEOUT_SECONDS` | no (`60`) | Seconds before a Groq request is abandoned (`504`) |
 | `MIN_SIMILARITY_SCORE` | no (`0`, off) | Ignore chunks whose Atlas score (0..1) is below this. No default threshold is set because none has been calibrated on real documents; tune it on your own data. |
 
 Missing variables produce a clear `503` JSON error naming the variable; they never crash at import. Invalid numbers (for example `MAX_UPLOAD_MB=lots`) produce a `ConfigError` naming the variable.
@@ -198,18 +200,18 @@ curl -X POST http://127.0.0.1:5000/api/query -H "Content-Type: application/json"
 # 400 {"error":"Question is required"}
 # 502 LLM request failed or returned an empty/malformed reply
 # 503 missing config / MongoDB unreachable / vector index unavailable / embedding model unavailable
-# 504 LLM did not answer within MISTRAL_TIMEOUT_SECONDS
+# 504 LLM did not answer within GROQ_TIMEOUT_SECONDS
+# 429 the free Groq allowance is used up for now
 ```
 
 Error responses never include stack traces or raw upstream messages; details go to the server log.
 
 ## Implementation Details
 
-- Mongo client, embedding model and Mistral client are created on first use instead of at import, so missing config gives a clear error rather than a startup crash.
+- Mongo client, embedding model and Groq client are created on first use instead of at import, so missing config gives a clear error rather than a startup crash.
 - A PDF with no extractable text is marked `failed` (422) rather than `ready` with zero chunks; partial chunks are removed if ingestion fails.
 - Empty retrieval is also written to query history.
 - `chunk_text` rejects `overlap >= chunk_size` (it would loop forever).
-- Mistral SDK import supports both the v1 (`from mistralai import Mistral`) and v2/v3 (`from mistralai.client import Mistral`) layouts; tested with `mistralai` 3.13.
 
 ## Testing
 
@@ -218,7 +220,7 @@ pip install -r requirements-dev.txt
 python -m pytest                 # 65 tests, no external services needed
 python -m unittest -v            # same tests with the standard library runner
 ```
-Unit tests replace only the *boundaries* (MongoDB, embedding model, Mistral) with in-memory fakes; chunking,
+Unit tests replace only the *boundaries* (MongoDB, embedding model, Groq) with in-memory fakes; chunking,
 cleaning, validation, ingestion flow, pipeline construction, prompt building and error handling run for real.
 The real-PDF extraction tests (including a password-protected PDF and a real PDF flowing through cleaning and
 chunking) are skipped unless PyMuPDF and reportlab are installed. The tests cover malformed and empty LLM replies,
@@ -226,7 +228,7 @@ timeouts, the similarity threshold, duplicate and empty uploads, one-time model 
 and configuration validation.
 
 **Not covered by automated tests:** a live MongoDB Atlas `$vectorSearch`, downloading and running the real
-`bge-small-en-v1.5` model, and real Mistral calls. These need your Atlas cluster, internet access and an API key;
+`bge-small-en-v1.5` model, and real Groq calls. These need your Atlas cluster, internet access and an API key;
 verify them once with the steps in [Getting Started](#getting-started).
 
 ## Limitations

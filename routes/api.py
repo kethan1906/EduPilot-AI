@@ -1,8 +1,10 @@
 import hmac
+import re
+import uuid
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, g, jsonify, request
 
-from config import DEFAULT_HISTORY_LIMIT, MAX_QUESTION_CHARS, get_upload_passcode
+from config import DEFAULT_HISTORY_LIMIT, MAX_QUESTION_CHARS, get_upload_passcode, history_is_private
 from services.document_service import ingest_document, list_documents
 from services.rag_service import answer_question, list_queries
 
@@ -11,6 +13,29 @@ api = Blueprint("api", __name__)
 
 def _error(message, status):
     return jsonify({"error": message}), status
+
+
+VISITOR_COOKIE = "edupilot_visitor"
+
+
+def _visitor_id():
+    """Random, anonymous ID kept in the visitor's browser; None if history is shared."""
+    if not history_is_private():
+        return None
+    visitor = request.cookies.get(VISITOR_COOKIE, "")
+    if not re.fullmatch(r"[0-9a-f]{32}", visitor):
+        visitor = g.new_visitor_id = uuid.uuid4().hex
+    return visitor
+
+
+@api.after_request
+def _remember_visitor(response):
+    if "new_visitor_id" in g:
+        response.set_cookie(
+            VISITOR_COOKIE, g.new_visitor_id, max_age=90 * 24 * 3600, httponly=True, samesite="Lax",
+            secure=request.is_secure or request.headers.get("X-Forwarded-Proto") == "https",
+        )
+    return response
 
 
 def _passcode_ok():
@@ -48,7 +73,7 @@ def query():
     if len(question) > MAX_QUESTION_CHARS:
         return _error(f"Question must be at most {MAX_QUESTION_CHARS} characters", 400)
 
-    return jsonify(answer_question(question)), 200
+    return jsonify(answer_question(question, _visitor_id())), 200
 
 
 @api.get("/documents")
@@ -60,4 +85,4 @@ def documents():
 def queries():
     limit = request.args.get("limit", default=DEFAULT_HISTORY_LIMIT, type=int)
     limit = max(1, min(limit, 100))
-    return jsonify({"queries": list_queries(limit)}), 200
+    return jsonify({"queries": list_queries(limit, _visitor_id())}), 200

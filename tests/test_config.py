@@ -13,14 +13,14 @@ class ConfigTests(unittest.TestCase):
     def test_defaults(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(config.get_max_upload_bytes(), 25 * 1024 * 1024)
-            self.assertEqual(config.get_mistral_timeout_ms(), 60000)
+            self.assertEqual(config.get_groq_timeout_seconds(), 60)
             self.assertEqual(config.get_min_similarity_score(), 0)
 
     def test_invalid_numbers_give_a_clear_config_error(self):
         cases = [
             ("MAX_UPLOAD_MB", "lots", config.get_max_upload_bytes),
             ("MAX_UPLOAD_MB", "0", config.get_max_upload_bytes),
-            ("MISTRAL_TIMEOUT_SECONDS", "-5", config.get_mistral_timeout_ms),
+            ("GROQ_TIMEOUT_SECONDS", "-5", config.get_groq_timeout_seconds),
             ("MIN_SIMILARITY_SCORE", "1.5", config.get_min_similarity_score),
         ]
         for name, value, getter in cases:

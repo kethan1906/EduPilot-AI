@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from config import ConfigError
-from exceptions import LLMError, LLMTimeoutError, RetrievalError
+from exceptions import LLMBusyError, LLMError, LLMTimeoutError, RetrievalError
 from services import rag_service
 from tests.fakes import FakeDB
 
@@ -18,7 +18,7 @@ class FakeLLM:
     def __init__(self, reply="The answer.", fail=False):
         self.calls = []
         self.reply, self.fail = reply, fail
-        self.chat = SimpleNamespace(complete=self._complete)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._complete))
 
     def _complete(self, model, messages, **kwargs):
         if self.fail:
@@ -102,11 +102,10 @@ class GenerationTests(unittest.TestCase):
         self.assertIn("[Source N]", rag_service.SYSTEM_PROMPT)
 
     def test_llm_timeout_becomes_timeout_error_504(self):
-        try:
-            import httpx2 as http_client   # recent mistralai releases (3.13)
-        except ImportError:
-            import httpx as http_client    # older mistralai releases
-        llm = FakeLLM(fail=http_client.ReadTimeout("timed out"))
+        import groq
+        import httpx
+        request = httpx.Request("POST", "https://api.groq.com")
+        llm = FakeLLM(fail=groq.APITimeoutError(request=request))
         with patch.object(rag_service, "get_llm_client", return_value=llm):
             with self.assertRaises(LLMTimeoutError) as ctx:
                 rag_service.generate_answer("q", "c")
@@ -115,24 +114,51 @@ class GenerationTests(unittest.TestCase):
     def test_client_is_created_once_with_a_timeout(self):
         created = []
 
-        class FakeMistral:
-            def __init__(self, **kwargs):
-                created.append(kwargs)
+        def fake_groq(**kwargs):
+            created.append(kwargs)
+            return object()
 
-        import sys
-        import types
-        fake_module = types.ModuleType("mistralai.client")
-        fake_module.Mistral = FakeMistral
         rag_service._llm_client = None
         try:
-            with patch.dict(sys.modules, {"mistralai.client": fake_module}), \
-                 patch.dict(os.environ, {"MISTRAL_API_KEY": "test-key", "MISTRAL_TIMEOUT_SECONDS": "12"}):
+            with patch("groq.Groq", fake_groq), \
+                 patch.dict(os.environ, {"GROQ_API_KEY": "test-key", "GROQ_TIMEOUT_SECONDS": "12"}):
                 first = rag_service.get_llm_client()
                 second = rag_service.get_llm_client()
         finally:
             rag_service._llm_client = None
         self.assertIs(first, second)
-        self.assertEqual(created, [{"api_key": "test-key", "timeout_ms": 12000}])
+        self.assertEqual(created, [{"api_key": "test-key", "timeout": 12.0, "max_retries": 0}])
+
+
+class RateLimitTests(unittest.TestCase):
+    def _error(self, status, text):
+        import groq
+        import httpx
+        response = httpx.Response(status, request=httpx.Request("POST", "https://api.groq.com"))
+        cls = groq.RateLimitError if status == 429 else groq.APIStatusError
+        return cls(text, response=response, body=None)
+
+    def _message(self, error):
+        with patch.object(rag_service, "get_llm_client", return_value=FakeLLM(fail=error)):
+            with self.assertRaises(LLMBusyError) as ctx:
+                rag_service.generate_answer("q", "c")
+        self.assertEqual(ctx.exception.status_code, 429)
+        return str(ctx.exception)
+
+    def test_free_plan_limits_give_clear_messages_without_upstream_details(self):
+        minute = self._message(self._error(429, "Limit reached for org_123 on tokens per minute (TPM)"))
+        self.assertIn("wait a minute", minute)
+        self.assertNotIn("org_123", minute)
+        self.assertIn("today", self._message(self._error(429, "requests per day (RPD): Limit 100")))
+        self.assertIn("more specific", self._message(self._error(413, "Request too large")))
+
+    def test_reasoning_options_are_only_sent_to_gpt_oss(self):
+        for model, expected in (("openai/gpt-oss-120b", True), ("qwen/qwen3.8-27b", False)):
+            llm = FakeLLM()
+            with patch.object(rag_service, "get_llm_client", return_value=llm), \
+                 patch.dict(os.environ, {"GROQ_MODEL": model}):
+                rag_service.generate_answer("q", "c")
+            self.assertEqual("reasoning_effort" in llm.calls[0], expected)
 
 
 class MalformedResponseTests(unittest.TestCase):
@@ -203,7 +229,7 @@ class SimilarityThresholdTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(ConfigError) as ctx:
                 rag_service.get_llm_client()
-        self.assertIn("MISTRAL_API_KEY", str(ctx.exception))
+        self.assertIn("GROQ_API_KEY", str(ctx.exception))
 
 
 class AnswerQuestionTests(unittest.TestCase):

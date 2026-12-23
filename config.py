@@ -1,5 +1,6 @@
 """Central configuration. Secrets come from environment variables only."""
 import os
+import re
 
 # --- RAG parameters (from the project specification) ---
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
@@ -19,6 +20,8 @@ VECTOR_FIELD = "embedding"
 
 # --- LLM parameters ---
 LLM_TEMPERATURE = 0.2               # low temperature keeps answers close to the context
+LLM_MAX_ANSWER_TOKENS = 1500        # includes the model's hidden reasoning; keeps requests
+                                    # inside the free plan's 8,000 tokens a minute
 SOURCE_EXCERPT_CHARS = 300          # length of the passage preview returned with each source
 
 # --- API limits ---
@@ -54,13 +57,30 @@ def get_db_name():
     return os.environ.get("MONGODB_DB", "edupilot")
 
 
-def get_mistral_model():
-    return os.environ.get("MISTRAL_MODEL", "mistral-large-latest")
+def get_collection_prefix():
+    """Optional text put before the collection names, e.g. "demo_".
+
+    Changing it switches the app to a separate, empty library without touching
+    the documents and questions already stored.
+    """
+    prefix = os.environ.get("COLLECTION_PREFIX", "").strip()
+    if prefix and not re.fullmatch(r"[A-Za-z0-9_]{1,30}", prefix):
+        raise ConfigError("COLLECTION_PREFIX may only contain letters, digits and underscores.")
+    return prefix
 
 
-def get_mistral_timeout_ms():
-    """How long one Mistral request may take before it is abandoned."""
-    return int(_number_env("MISTRAL_TIMEOUT_SECONDS", 60, float, 1) * 1000)
+def history_is_private():
+    """True if each visitor should see only the questions they asked themselves."""
+    return os.environ.get("PRIVATE_HISTORY") == "1"
+
+
+def get_groq_model():
+    return os.environ.get("GROQ_MODEL", "").strip() or "openai/gpt-oss-120b"
+
+
+def get_groq_timeout_seconds():
+    """How long one Groq request may take before it is abandoned."""
+    return _number_env("GROQ_TIMEOUT_SECONDS", 60, float, 1)
 
 
 def get_min_similarity_score():

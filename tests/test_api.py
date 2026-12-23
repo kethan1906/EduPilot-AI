@@ -85,14 +85,14 @@ class ApiTests(unittest.TestCase):
     def test_query_success_strips_question(self, answer):
         r = self.client.post("/api/query", json={"question": "  what is X?  "})
         self.assertEqual(r.status_code, 200)
-        answer.assert_called_once_with("what is X?")
+        answer.assert_called_once_with("what is X?", None)
 
     # --- error mapping ---
-    @patch("routes.api.answer_question", side_effect=ConfigError("MISTRAL_API_KEY is not set"))
+    @patch("routes.api.answer_question", side_effect=ConfigError("GROQ_API_KEY is not set"))
     def test_missing_config_is_503(self, _):
         r = self.client.post("/api/query", json={"question": "q"})
         self.assertEqual(r.status_code, 503)
-        self.assertIn("MISTRAL_API_KEY", r.get_json()["error"])
+        self.assertIn("GROQ_API_KEY", r.get_json()["error"])
 
     @patch("routes.api.answer_question", side_effect=LLMError("upstream down"))
     def test_llm_failure_is_502(self, _):
