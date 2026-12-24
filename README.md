@@ -1,5 +1,11 @@
 # EduPilot AI
 
+**Live demo:** [edupilot-ai-kethan.onrender.com](https://edupilot-ai-kethan.onrender.com) · **Code:** [github.com/kethan1906/EduPilot-AI](https://github.com/kethan1906/EduPilot-AI)
+
+Anyone can ask questions about the documents already in the demo; uploading PDFs needs a passcode. The demo uses Groq
+as its LLM instead of Mistral (see the `deploy/render` branch). If nobody used it for 15 minutes, the first visit takes about a minute, because the
+free server has to wake up.
+
 ## Overview
 
 EduPilot AI is an academic research assistant. Upload a research PDF, ask a question, and get an answer that is generated **only** from the retrieved passages of your documents, with the filename and page of every source.
