@@ -42,7 +42,7 @@ shows the file, page and passage behind each answer.
 
 | Dashboard | Choosing a PDF and typing a question |
 | --- | --- |
-| ![EduPilot AI dashboard](screenshots/dashboard.png) | ![PDF selected and question typed](screenshots/document-upload.png) |
+| ![EduPilot AI dashboard](screenshots/dashboard.png) | ![Question typed](screenshots/document-upload.png) |
 
 **Answer with its sources**
 
