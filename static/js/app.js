@@ -110,7 +110,11 @@ function renderSources(sources) {
     where.append(el("span", "source-num", String(index + 1)), `${source.filename}, page ${source.page}`);
     head.append(where, el("span", "source-score", "similarity " + Number(source.score).toFixed(3)));
     li.appendChild(head);
-    if (source.excerpt) li.appendChild(el("p", "source-excerpt", source.excerpt));
+    if (source.excerpt) {
+      const excerpt = el("p", "source-excerpt");
+      excerpt.appendChild(el("mark", "", source.excerpt));   // shown like a highlighted passage
+      li.appendChild(excerpt);
+    }
     list.appendChild(li);
   });
 }
@@ -196,6 +200,7 @@ $("askForm").addEventListener("submit", async (event) => {
   button.textContent = "Thinking...";
   panel.hidden = false;
   panel.setAttribute("aria-busy", "true");
+  $("answerTitle").textContent = question;
   $("answer").textContent = "Searching your library and writing a grounded answer...";
   $("sources").replaceChildren();
   try {
